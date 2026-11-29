@@ -7,33 +7,63 @@ import {
   CheckCircle2,
   Loader2,
   Bold,
+  Italic,
+  Underline,
+  Strikethrough,
   AlignLeft,
   AlignCenter,
   AlignRight,
   AlignJustify,
-  Heading,
   PenTool,
   Trash2,
   X,
   Plus,
+  Minus,
   Sparkles,
   Folder,
   Download,
-  RotateCcw
+  List,
+  ListOrdered,
+  Undo2,
+  Redo2,
+  RemoveFormatting,
+  Type,
+  Palette,
 } from "lucide-react";
 import { DocumentItem, DocFolder, parseFontSize } from "./DocumentosManager";
 import { LOGO_PROGRAMA_CERTO_BASE64 } from "../lib/logoBase64";
 import { openDocumentPdfInBrowser, printDocumentInBrowser, downloadDocumentPdf } from "../lib/generateDocumentPdf";
+import { sanitizeDocumentHtml } from "../lib/sanitizeDocHtml";
 
 export interface GoogleDocsDocumentEditorProps {
   initialDoc: DocumentItem;
   allFolders: DocFolder[];
-  onSave: (updatedDoc: DocumentItem) => Promise<void>;
+  onSave: (updatedDoc: DocumentItem, silent?: boolean) => Promise<void>;
   onBack: () => void;
   onDelete?: (docId: string) => void;
 }
 
 export const PAGE_BREAK_MARKER = "<!-- PAGE_BREAK -->";
+
+export const AVAILABLE_FONTS = [
+  { label: "Arial", value: "Arial, Helvetica, sans-serif" },
+  { label: "Times New Roman", value: "'Times New Roman', Times, serif" },
+  { label: "Georgia", value: "Georgia, serif" },
+  { label: "Verdana", value: "Verdana, Geneva, sans-serif" },
+  { label: "Tahoma", value: "Tahoma, Geneva, sans-serif" },
+  { label: "Trebuchet MS", value: "'Trebuchet MS', Helvetica, sans-serif" },
+  { label: "Courier New", value: "'Courier New', Courier, monospace" },
+];
+
+export const FONT_SIZE_PRESETS = [10, 11, 12, 14, 15, 16, 18, 20, 22, 24, 28, 32, 36, 42];
+
+export const TEXT_COLOR_SWATCHES = [
+  { label: "Preto Padrão", value: "#18181b" },
+  { label: "Azul Institucional", value: "#0b439c" },
+  { label: "Cinza Grafite", value: "#475569" },
+  { label: "Vermelho", value: "#dc2626" },
+  { label: "Verde Escuro", value: "#15803d" },
+];
 
 /**
  * Escapa caracteres HTML para conversão segura de legado
@@ -68,17 +98,19 @@ export function parseInitialPages(content: string | undefined): string[] {
     return ["<p><br></p>"];
   }
 
+  const sanitized = sanitizeDocumentHtml(content);
+
   // Divisão oficial por marcador PAGE_BREAK
-  if (content.includes(PAGE_BREAK_MARKER)) {
-    const parts = content.split(PAGE_BREAK_MARKER);
+  if (sanitized.includes(PAGE_BREAK_MARKER)) {
+    const parts = sanitized.split(PAGE_BREAK_MARKER);
     return parts.map((p) => p.trim() || "<p><br></p>");
   }
 
   // Suporte a marcador legado \f (form feed)
-  if (content.includes("\f")) {
-    const parts = content.split("\f");
+  if (sanitized.includes("\f")) {
+    const parts = sanitized.split("\f");
     return parts.map((p) => {
-      if (/<(p|h[1-6]|div|br)[^>]*>/i.test(p)) {
+      if (/<(p|h[1-6]|div|br|ul|ol|li|span)[^>]*>/i.test(p)) {
         return p.trim() || "<p><br></p>";
       }
       return convertPlainTextToHtml(p);
@@ -86,19 +118,19 @@ export function parseInitialPages(content: string | undefined): string[] {
   }
 
   // Se já contém tags HTML
-  if (/<(p|h[1-6]|div|br|span)[^>]*>/i.test(content)) {
-    return [content];
+  if (/<(p|h[1-6]|div|br|span|ul|ol|li|b|strong|i|em|u)[^>]*>/i.test(sanitized)) {
+    return [sanitized];
   }
 
   // Se é texto legado sem tags
-  return [convertPlainTextToHtml(content)];
+  return [convertPlainTextToHtml(sanitized)];
 }
 
 /**
  * Junta as páginas HTML em um único documento persistido no Supabase
  */
 export function joinPagesToContent(pages: string[]): string {
-  return pages.join(PAGE_BREAK_MARKER);
+  return sanitizeDocumentHtml(pages.join(PAGE_BREAK_MARKER));
 }
 
 // Verifica se uma assinatura deve aparecer em determinada página (1-indexed)
@@ -161,6 +193,48 @@ export function getActiveSignaturesForPage(
   };
 }
 
+function normalizeFontTagsToSpans(root: HTMLElement, explicitFontFamily?: string, explicitFontSizePx?: number) {
+  const fontTags = Array.from(root.querySelectorAll("font"));
+  for (const fontEl of fontTags) {
+    const span = document.createElement("span");
+    const face = fontEl.getAttribute("face");
+    const size = fontEl.getAttribute("size");
+    const color = fontEl.getAttribute("color");
+
+    if (explicitFontFamily && face) {
+      span.style.fontFamily = explicitFontFamily;
+    } else if (face) {
+      span.style.fontFamily = face;
+    }
+
+    if (explicitFontSizePx && size === "7") {
+      span.style.fontSize = `${explicitFontSizePx}px`;
+    } else if (size) {
+      const legacyPxMap: Record<string, number> = {
+        "1": 10,
+        "2": 13,
+        "3": 15,
+        "4": 18,
+        "5": 24,
+        "6": 32,
+        "7": 42,
+      };
+      if (legacyPxMap[size]) {
+        span.style.fontSize = `${legacyPxMap[size]}px`;
+      }
+    }
+
+    if (color) {
+      span.style.color = color;
+    }
+
+    while (fontEl.firstChild) {
+      span.appendChild(fontEl.firstChild);
+    }
+    fontEl.parentNode?.replaceChild(span, fontEl);
+  }
+}
+
 export function GoogleDocsDocumentEditor({
   initialDoc,
   allFolders,
@@ -168,41 +242,65 @@ export function GoogleDocsDocumentEditor({
   onBack,
   onDelete,
 }: GoogleDocsDocumentEditorProps) {
-  // 1. Estado do Documento: O Nome do Documento é PERMANENTE e NÃO muda ao formatar títulos no corpo!
-  const [docTitulo, setDocTitulo] = useState<string>(initialDoc.titulo || "Documento sem título");
+  // 1. Nome do Documento (PERMANENTE no arquivo, separado de títulos no corpo HTML)
+  const [docTitulo, setDocTitulo] = useState<string>(
+    initialDoc.nome_documento || initialDoc.titulo || "Novo Documento"
+  );
   const [docPastaId, setDocPastaId] = useState<string | null>(initialDoc.pasta_id || null);
 
-  // 2. Páginas em HTML (cada página representa uma folha A4 com código HTML estruturado)
-  const [pagesHtml, setPagesHtml] = useState<string[]>(() => parseInitialPages(initialDoc.conteudo));
+  // 2. Páginas em HTML
+  const [pagesHtml, setPagesHtml] = useState<string[]>(() =>
+    parseInitialPages(initialDoc.conteudo_html ?? initialDoc.conteudo)
+  );
   const [activePageIndex, setActivePageIndex] = useState<number>(0);
 
-  // 3. Detecção de seleção ativa para alternar dinamicamente o botão de Título:
-  // "Mudar texto selecionado para o tipo título" <-> "Mudar texto selecionado para não título"
+  // 3. Estados da seleção ativa
   const [isCurrentSelectionTitle, setIsCurrentSelectionTitle] = useState<boolean>(false);
+  const [activeFormats, setActiveFormats] = useState<{
+    bold: boolean;
+    italic: boolean;
+    underline: boolean;
+    strikeThrough: boolean;
+    align: "left" | "center" | "right" | "justify";
+    unorderedList: boolean;
+    orderedList: boolean;
+    fontFamily: string;
+    fontSize: number;
+    color: string;
+  }>({
+    bold: false,
+    italic: false,
+    underline: false,
+    strikeThrough: false,
+    align: "justify",
+    unorderedList: false,
+    orderedList: false,
+    fontFamily: AVAILABLE_FONTS[0].value,
+    fontSize: parseFontSize(initialDoc.tamanho_conteudo, 15),
+    color: "#18181b",
+  });
 
-  // 4. Definições de Estilo de Título
+  // 4. Estilos base da folha (usados para novos blocos e CSS base)
   const [docTamanhoTitulo, setDocTamanhoTitulo] = useState<number>(
-    parseFontSize(initialDoc.tamanho_titulo, 18)
+    parseFontSize(initialDoc.tamanho_titulo, 20)
   );
-  const [docEstiloTitulo, setDocEstiloTitulo] = useState<"negrito" | "normal">(
+  const [docEstiloTitulo] = useState<"negrito" | "normal">(
     initialDoc.estilo_titulo === "normal" ? "normal" : "negrito"
   );
   const [docAlinhamentoTitulo, setDocAlinhamentoTitulo] = useState<"center" | "left" | "right">(
     initialDoc.alinhamento_titulo || "center"
   );
 
-  // 5. Definições de Estilo de Documento / Conteúdo
   const [docTamanhoConteudo, setDocTamanhoConteudo] = useState<number>(
     parseFontSize(initialDoc.tamanho_conteudo, 15)
   );
+  const [docFontFamily, setDocFontFamily] = useState<string>(AVAILABLE_FONTS[0].value);
   const [docAlinhamentoConteudo, setDocAlinhamentoConteudo] = useState<
     "justify" | "left" | "center" | "right"
   >(initialDoc.alinhamento_conteudo || "justify");
-  const [docEstiloConteudo, setDocEstiloConteudo] = useState<string>(
-    initialDoc.estilo_conteudo || ""
-  );
+  const [docEstiloConteudo] = useState<string>(initialDoc.estilo_conteudo || "");
 
-  // 6. Assinaturas e suas Páginas
+  // 5. Assinaturas e Páginas
   const [incluirAssinaturaProgramaCerto, setIncluirAssinaturaProgramaCerto] = useState<boolean>(
     initialDoc.incluir_assinatura_programa_certo !== false
   );
@@ -224,21 +322,27 @@ export function GoogleDocsDocumentEditor({
     initialDoc.paginas_assinatura_aluno || "ultima"
   );
 
-  // 7. Popover de Assinaturas (abrindo para a direita/interior)
+  // 6. Popovers
   const [isSignaturesPanelOpen, setIsSignaturesPanelOpen] = useState(false);
+  const [isColorMenuOpen, setIsColorMenuOpen] = useState(false);
 
-  // 8. Status de salvamento e feedback
+  // 7. Status de salvamento e feedback
   const [isSaving, setIsSaving] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
 
-  // Referências aos editores de conteúdo HTML de cada página
   const editableRefs = useRef<(HTMLDivElement | null)[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
+  const savedRangeRef = useRef<{ pageIdx: number; range: Range } | null>(null);
   const [scale, setScale] = useState<number>(1);
 
-  // Sincroniza escala com largura da janela (794px padrão de folha A4)
+  const showToast = useCallback((msg: string, ms = 2500) => {
+    setFeedbackToast(msg);
+    setTimeout(() => setFeedbackToast(null), ms);
+  }, []);
+
+  // Escala responsiva da folha A4 (794px)
   useEffect(() => {
     const updateScale = () => {
       if (containerRef.current) {
@@ -252,15 +356,18 @@ export function GoogleDocsDocumentEditor({
     return () => window.removeEventListener("resize", updateScale);
   }, []);
 
-  // Monitora alterações do cursor e da seleção para atualizar o estado dinâmico do botão de Título
-  const checkSelectionIsTitle = useCallback(() => {
+  // Detecta estado completo da seleção (Título, Negrito, Itálico, Fonte, Tamanho, Alinhamento, Listas)
+  const syncSelectionToolbarState = useCallback(() => {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) {
       setIsCurrentSelectionTitle(false);
       return;
     }
 
+    const range = sel.getRangeAt(0);
     let node: Node | null = sel.anchorNode;
+    let insideEditable = false;
+    let editableIdx = activePageIndex;
     let insideTitle = false;
 
     while (node && node !== document.body) {
@@ -269,38 +376,103 @@ export function GoogleDocsDocumentEditor({
         const tag = el.tagName.toUpperCase();
         if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || el.classList.contains("doc-title")) {
           insideTitle = true;
-          break;
         }
         if (el.getAttribute("contenteditable") === "true") {
+          insideEditable = true;
+          editableIdx = parseInt(el.getAttribute("data-page-index") || String(activePageIndex), 10);
           break;
         }
       }
       node = node.parentNode;
     }
 
+    if (insideEditable) {
+      savedRangeRef.current = { pageIdx: editableIdx, range: range.cloneRange() };
+      setActivePageIndex(editableIdx);
+    }
+
     setIsCurrentSelectionTitle(insideTitle);
-  }, []);
+
+    if (!insideEditable) return;
+
+    try {
+      const anchorEl =
+        sel.anchorNode?.nodeType === Node.ELEMENT_NODE
+          ? (sel.anchorNode as HTMLElement)
+          : sel.anchorNode?.parentElement;
+
+      let detectedFont = docFontFamily;
+      let detectedSize = insideTitle ? docTamanhoTitulo : docTamanhoConteudo;
+      let detectedAlign: "left" | "center" | "right" | "justify" = docAlinhamentoConteudo;
+      let detectedColor = "#18181b";
+
+      if (anchorEl) {
+        const computed = window.getComputedStyle(anchorEl);
+        if (computed.fontSize) {
+          const px = Math.round(parseFloat(computed.fontSize));
+          if (!isNaN(px) && px >= 8 && px <= 72) {
+            detectedSize = px;
+          }
+        }
+        if (computed.fontFamily) {
+          const matchedFont = AVAILABLE_FONTS.find((f) => {
+            const firstToken = f.label.toLowerCase();
+            return computed.fontFamily.toLowerCase().includes(firstToken);
+          });
+          if (matchedFont) detectedFont = matchedFont.value;
+        }
+        if (computed.textAlign === "left" || computed.textAlign === "center" || computed.textAlign === "right" || computed.textAlign === "justify") {
+          detectedAlign = computed.textAlign;
+        }
+        if (computed.color) {
+          detectedColor = computed.color;
+        }
+      }
+
+      setActiveFormats({
+        bold: document.queryCommandState("bold"),
+        italic: document.queryCommandState("italic"),
+        underline: document.queryCommandState("underline"),
+        strikeThrough: document.queryCommandState("strikeThrough"),
+        align: detectedAlign,
+        unorderedList: document.queryCommandState("insertUnorderedList"),
+        orderedList: document.queryCommandState("insertOrderedList"),
+        fontFamily: detectedFont,
+        fontSize: detectedSize,
+        color: detectedColor,
+      });
+    } catch {}
+  }, [activePageIndex, docFontFamily, docTamanhoConteudo, docTamanhoTitulo, docAlinhamentoConteudo]);
 
   useEffect(() => {
-    document.addEventListener("selectionchange", checkSelectionIsTitle);
+    document.addEventListener("selectionchange", syncSelectionToolbarState);
     return () => {
-      document.removeEventListener("selectionchange", checkSelectionIsTitle);
+      document.removeEventListener("selectionchange", syncSelectionToolbarState);
     };
-  }, [checkSelectionIsTitle]);
+  }, [syncSelectionToolbarState]);
 
-  // Rastreia modificações não salvas
+  const isFirstRenderRef = useRef(true);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const skipNextDirtyMarkRef = useRef(false);
+
   useEffect(() => {
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      return;
+    }
+    if (skipNextDirtyMarkRef.current) {
+      skipNextDirtyMarkRef.current = false;
+      return;
+    }
     setHasUnsavedChanges(true);
   }, [
     docTitulo,
     docPastaId,
     pagesHtml,
     docTamanhoTitulo,
-    docEstiloTitulo,
     docAlinhamentoTitulo,
     docTamanhoConteudo,
     docAlinhamentoConteudo,
-    docEstiloConteudo,
     incluirAssinaturaProgramaCerto,
     paginasProgramaCerto,
     incluirAssinaturaCordenacao,
@@ -309,20 +481,18 @@ export function GoogleDocsDocumentEditor({
     paginasAluno,
   ]);
 
-  // Conteúdo HTML consolidado
-  const consolidatedHtml = useMemo(() => {
-    return joinPagesToContent(pagesHtml);
-  }, [pagesHtml]);
+  const consolidatedHtml = useMemo(() => joinPagesToContent(pagesHtml), [pagesHtml]);
 
-  // Objeto do Documento atualizado para salvar ou exportar em PDF
   const currentDocItem: DocumentItem = useMemo(() => {
     return {
       ...initialDoc,
+      nome_documento: docTitulo,
       titulo: docTitulo,
       tamanho_titulo: docTamanhoTitulo,
       estilo_titulo: docEstiloTitulo,
       alinhamento_titulo: docAlinhamentoTitulo,
       pasta_id: docPastaId,
+      conteudo_html: consolidatedHtml,
       conteudo: consolidatedHtml,
       tamanho_conteudo: docTamanhoConteudo,
       alinhamento_conteudo: docAlinhamentoConteudo,
@@ -354,7 +524,6 @@ export function GoogleDocsDocumentEditor({
     paginasAluno,
   ]);
 
-  // Atualiza HTML de uma folha específica ao digitar
   const handlePageHtmlInput = (pIdx: number, newHtml: string) => {
     setPagesHtml((prev) => {
       const copy = [...prev];
@@ -363,157 +532,231 @@ export function GoogleDocsDocumentEditor({
     });
   };
 
-  /**
-   * BOTÃO DINÂMICO SOLICITADO PELO USUÁRIO:
-   * - Quando NÃO está em título: "Mudar texto selecionado para o tipo título" -> transforma em <h2 class="doc-title">
-   * - Quando ESTÁ em título: "Mudar texto selecionado para não título" -> volta para <p class="doc-text">
-   * O nome do documento (docTitulo) NÃO É ALTERADO!
-   */
-  const handleToggleSelectedTitle = () => {
+  // Restaura foco/seleção salva antes de executar comandos vindos de dropdowns/popovers
+  const ensureEditableFocusAndSelection = (): { container: HTMLElement | null; pIdx: number; hasSelection: boolean } => {
     const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) {
-      setFeedbackToast("Posicione o cursor ou selecione o texto na folha para formatar como título.");
-      setTimeout(() => setFeedbackToast(null), 3000);
-      return;
-    }
-
-    // Identifica o contêiner editável da página ativa
-    let node: Node | null = sel.anchorNode;
-    let editableContainer: HTMLElement | null = null;
-    let headingParent: HTMLElement | null = null;
-
-    while (node && node !== document.body) {
-      if (node.nodeType === Node.ELEMENT_NODE) {
-        const el = node as HTMLElement;
-        const tag = el.tagName.toUpperCase();
-        if (el.getAttribute("contenteditable") === "true") {
-          editableContainer = el;
-          break;
+    if (sel && sel.rangeCount > 0) {
+      let node: Node | null = sel.anchorNode;
+      while (node && node !== document.body) {
+        if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).getAttribute("contenteditable") === "true") {
+          const el = node as HTMLElement;
+          const idx = parseInt(el.getAttribute("data-page-index") || String(activePageIndex), 10);
+          return { container: el, pIdx: idx, hasSelection: !sel.isCollapsed };
         }
-        if (!headingParent && (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || el.classList.contains("doc-title"))) {
-          headingParent = el;
+        node = node.parentNode;
+      }
+    }
+
+    if (savedRangeRef.current) {
+      const { pageIdx, range } = savedRangeRef.current;
+      const el = editableRefs.current[pageIdx];
+      if (el) {
+        el.focus();
+        const s = window.getSelection();
+        if (s) {
+          s.removeAllRanges();
+          s.addRange(range);
+          return { container: el, pIdx: pageIdx, hasSelection: !range.collapsed };
         }
       }
-      node = node.parentNode;
     }
 
-    if (!editableContainer) {
-      // Se não encontrou pelo anchor, usa a folha ativa
-      editableContainer = editableRefs.current[activePageIndex] || editableRefs.current[0];
-      if (editableContainer) {
-        editableContainer.focus();
-      }
+    const fallback = editableRefs.current[activePageIndex] || editableRefs.current[0];
+    if (fallback) {
+      fallback.focus();
     }
+    return { container: fallback, pIdx: activePageIndex, hasSelection: false };
+  };
 
-    if (!editableContainer) {
-      setFeedbackToast("Clique na folha onde deseja aplicar a formatação.");
-      setTimeout(() => setFeedbackToast(null), 2500);
-      return;
+  const syncPageAfterCommand = (pIdx: number, container: HTMLElement | null) => {
+    if (!container) return;
+    handlePageHtmlInput(pIdx, container.innerHTML);
+    syncSelectionToolbarState();
+  };
+
+  // Executa comando padrão de edição (bold, italic, underline, strikeThrough, lists, undo, redo, removeFormat)
+  const runEditorCommand = (command: string, value?: string) => {
+    const { container, pIdx } = ensureEditableFocusAndSelection();
+    if (!container) return;
+    document.execCommand(command, false, value);
+    if (command === "foreColor") {
+      normalizeFontTagsToSpans(container);
     }
+    syncPageAfterCommand(pIdx, container);
+  };
 
-    if (headingParent || isCurrentSelectionTitle) {
-      // 1. Já é um título -> Alterna para NÃO TÍTULO (<p class="doc-text">)
-      document.execCommand("formatBlock", false, "<p>");
-      const activeEl = window.getSelection()?.anchorNode?.parentElement;
-      if (activeEl && activeEl.tagName.toUpperCase() === "P") {
-        activeEl.className = "doc-text";
-      }
-      setIsCurrentSelectionTitle(false);
-      setFeedbackToast("Texto formatado como texto normal (não título).");
+  // Alterar fonte ("Mais Letras")
+  const handleChangeFontFamily = (fontValue: string) => {
+    const { container, pIdx, hasSelection } = ensureEditableFocusAndSelection();
+    setDocFontFamily(fontValue);
+    if (!container) return;
+
+    if (hasSelection) {
+      document.execCommand("fontName", false, fontValue);
+      normalizeFontTagsToSpans(container, fontValue);
+      syncPageAfterCommand(pIdx, container);
     } else {
-      // 2. Não é título -> Transforma em TÍTULO (<h2 class="doc-title">)
-      document.execCommand("formatBlock", false, "<h2>");
-      const activeEl = window.getSelection()?.anchorNode?.parentElement;
-      if (activeEl && (activeEl.tagName.toUpperCase() === "H2" || activeEl.tagName.toUpperCase() === "H1")) {
-        activeEl.className = "doc-title font-black uppercase tracking-wide";
+      // Se nada selecionado, aplica no bloco atual ou base da folha
+      const sel = window.getSelection();
+      let blockEl = sel?.anchorNode?.parentElement;
+      while (blockEl && blockEl !== container && !["P", "H1", "H2", "H3", "H4", "LI", "DIV"].includes(blockEl.tagName)) {
+        blockEl = blockEl.parentElement;
       }
-      setIsCurrentSelectionTitle(true);
-      setFeedbackToast("Texto formatado como título!");
-    }
-
-    // Sincroniza HTML da página imediatamente
-    const pIdx = parseInt(editableContainer.getAttribute("data-page-index") || String(activePageIndex), 10);
-    handlePageHtmlInput(pIdx, editableContainer.innerHTML);
-    setTimeout(() => setFeedbackToast(null), 2500);
-  };
-
-  // Alternar Negrito no texto selecionado nativamente
-  const handleToggleBold = () => {
-    document.execCommand("bold", false);
-    const container = editableRefs.current[activePageIndex];
-    if (container) {
-      handlePageHtmlInput(activePageIndex, container.innerHTML);
+      if (blockEl && blockEl !== container) {
+        blockEl.style.fontFamily = fontValue;
+      }
+      syncPageAfterCommand(pIdx, container);
     }
   };
 
-  // Alinhar parágrafo ou título atual
+  // Aplicar tamanho de fonte em px diretamente na seleção ou no padrão do documento
+  const handleApplyFontSizePx = (nextPx: number) => {
+    const clamped = Math.min(48, Math.max(8, nextPx));
+    const { container, pIdx, hasSelection } = ensureEditableFocusAndSelection();
+
+    if (container && hasSelection) {
+      document.execCommand("fontSize", false, "7");
+      normalizeFontTagsToSpans(container, undefined, clamped);
+      syncPageAfterCommand(pIdx, container);
+    } else {
+      // Atualiza bloco atual se existir, além da configuração padrão
+      const sel = window.getSelection();
+      let blockEl = sel?.anchorNode?.parentElement;
+      while (blockEl && blockEl !== container && !["P", "H1", "H2", "H3", "H4", "LI"].includes(blockEl.tagName)) {
+        blockEl = blockEl.parentElement;
+      }
+      if (isCurrentSelectionTitle) {
+        setDocTamanhoTitulo(clamped);
+        if (blockEl && blockEl !== container) {
+          blockEl.style.fontSize = `${clamped}px`;
+        }
+      } else {
+        setDocTamanhoConteudo(clamped);
+        if (blockEl && blockEl !== container) {
+          blockEl.style.fontSize = `${clamped}px`;
+        }
+      }
+      if (container) syncPageAfterCommand(pIdx, container);
+    }
+  };
+
   const handleApplyAlignment = (align: "left" | "center" | "right" | "justify") => {
+    const { container, pIdx } = ensureEditableFocusAndSelection();
+    if (isCurrentSelectionTitle && align !== "justify") {
+      setDocAlinhamentoTitulo(align);
+    } else {
+      setDocAlinhamentoConteudo(align);
+    }
+
+    if (!container) return;
     if (align === "left") document.execCommand("justifyLeft", false);
     else if (align === "center") document.execCommand("justifyCenter", false);
     else if (align === "right") document.execCommand("justifyRight", false);
     else if (align === "justify") document.execCommand("justifyFull", false);
 
-    const container = editableRefs.current[activePageIndex];
-    if (container) {
-      handlePageHtmlInput(activePageIndex, container.innerHTML);
-    }
+    syncPageAfterCommand(pIdx, container);
   };
 
-  // Adicionar Página
   const handleAddNewPage = () => {
     setPagesHtml((prev) => [...prev, "<p><br></p>"]);
     const nextIdx = pagesHtml.length;
     setActivePageIndex(nextIdx);
-    setFeedbackToast(`Nova folha (Página ${nextIdx + 1}) adicionada!`);
+    showToast(`Nova folha (Página ${nextIdx + 1}) adicionada!`, 2200);
     setTimeout(() => {
-      setFeedbackToast(null);
       editableRefs.current[nextIdx]?.focus();
-    }, 400);
+    }, 350);
   };
 
-  // Remover Página (se houver mais de uma)
   const handleRemovePage = (idxToRemove: number) => {
     if (pagesHtml.length <= 1) return;
     setPagesHtml((prev) => prev.filter((_, idx) => idx !== idxToRemove));
     setActivePageIndex((prev) => Math.max(0, Math.min(prev, pagesHtml.length - 2)));
-    setFeedbackToast("Folha removida.");
-    setTimeout(() => setFeedbackToast(null), 2000);
+    showToast("Folha removida.", 2000);
   };
 
-  // Salvar Documento
+  const buildLatestDocSnapshot = useCallback((): { doc: DocumentItem; latestPages: string[] } => {
+    const latestPages = pagesHtml.map((originalHtml, idx) => {
+      const el = editableRefs.current[idx];
+      return sanitizeDocumentHtml(el ? el.innerHTML : originalHtml);
+    });
+    const latestConsolidated = joinPagesToContent(latestPages);
+    return {
+      latestPages,
+      doc: {
+        ...currentDocItem,
+        nome_documento: docTitulo,
+        titulo: docTitulo,
+        conteudo_html: latestConsolidated,
+        conteudo: latestConsolidated,
+      },
+    };
+  }, [pagesHtml, currentDocItem, docTitulo]);
+
+  // Auto-save estilo Google Docs
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+
+    autoSaveTimerRef.current = setTimeout(async () => {
+      try {
+        setIsSaving(true);
+        const { doc: docToSave } = buildLatestDocSnapshot();
+        await onSave(docToSave, true);
+        setHasUnsavedChanges(false);
+        const timeStr = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+        setLastSavedTime(timeStr);
+      } catch (err) {
+        console.warn("Aviso no auto-save:", err);
+      } finally {
+        setIsSaving(false);
+      }
+    }, 900);
+
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [hasUnsavedChanges, buildLatestDocSnapshot, onSave]);
+
   const handleSave = async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     setIsSaving(true);
     try {
-      // Coleta o HTML mais recente diretamente dos nós DOM das folhas para garantir 100% de precisão
-      const latestPagesHtml = pagesHtml.map((originalHtml, idx) => {
-        const el = editableRefs.current[idx];
-        return el ? el.innerHTML : originalHtml;
-      });
-      setPagesHtml(latestPagesHtml);
-      const latestConsolidated = joinPagesToContent(latestPagesHtml);
+      const { doc: docToSave, latestPages } = buildLatestDocSnapshot();
+      skipNextDirtyMarkRef.current = true;
+      setPagesHtml(latestPages);
 
-      const docToSave: DocumentItem = {
-        ...currentDocItem,
-        conteudo: latestConsolidated,
-      };
-
-      await onSave(docToSave);
+      await onSave(docToSave, false);
       setHasUnsavedChanges(false);
       const timeStr = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
       setLastSavedTime(timeStr);
-      setFeedbackToast("Documento e código HTML salvos com sucesso!");
-      setTimeout(() => setFeedbackToast(null), 3000);
+      showToast("Documento e HTML salvos com sucesso!", 3000);
     } catch (err) {
       console.error("Erro ao salvar documento:", err);
-      setFeedbackToast("Erro ao salvar documento no banco de dados.");
-      setTimeout(() => setFeedbackToast(null), 4000);
+      showToast("Erro ao salvar documento no banco de dados.", 4000);
     } finally {
       setIsSaving(false);
     }
   };
 
-  // Voltar para Documentos
-  const handleBackAction = () => {
+  const handleBackAction = async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (hasUnsavedChanges) {
+      try {
+        const { doc: docToSave } = buildLatestDocSnapshot();
+        await onSave(docToSave, true);
+      } catch {}
+    }
     if (window.opener && !window.opener.closed) {
       window.close();
     } else {
@@ -535,35 +778,50 @@ export function GoogleDocsDocumentEditor({
 
   return (
     <div className="fixed inset-0 z-40 bg-[#eaedf1] text-zinc-900 flex flex-col font-sans select-text overflow-hidden h-screen w-screen">
-      {/* ========================================================================= */}
-      {/* ESTILOS TIPOGRÁFICOS DINÂMICOS DO CANVAS EDITÁVEL HTML                   */}
-      {/* ========================================================================= */}
+      {/* Estilos tipográficos do canvas HTML */}
       <style>{`
         .doc-editable-sheet {
           white-space: pre-wrap;
           word-break: break-word;
-          font-family: Arial, Helvetica, sans-serif;
+          font-family: ${docFontFamily};
           color: #18181b;
+          font-size: ${docTamanhoConteudo}px;
+          line-height: 1.55;
         }
-        .doc-editable-sheet p {
+        .doc-editable-sheet p,
+        .doc-editable-sheet div.doc-text {
           margin: 0 0 4px 0;
           min-height: 1.4em;
           font-size: ${docTamanhoConteudo}px;
-          line-height: ${Math.max(18, docTamanhoConteudo * 1.55)}px;
+          line-height: 1.55;
           text-align: ${docAlinhamentoConteudo};
         }
         .doc-editable-sheet h1,
         .doc-editable-sheet h2,
         .doc-editable-sheet h3,
+        .doc-editable-sheet h4,
         .doc-editable-sheet .doc-title {
           margin: 12px 0 6px 0;
           font-size: ${docTamanhoTitulo}px;
-          line-height: ${Math.max(20, docTamanhoTitulo * 1.3)}px;
+          line-height: 1.3;
           font-weight: ${docEstiloTitulo === "normal" ? 600 : 900};
           text-align: ${docAlinhamentoTitulo};
           text-transform: uppercase;
           letter-spacing: 0.04em;
           color: #09090b;
+        }
+        .doc-editable-sheet ul {
+          list-style-type: disc;
+          padding-left: 1.6rem;
+          margin: 6px 0;
+        }
+        .doc-editable-sheet ol {
+          list-style-type: decimal;
+          padding-left: 1.6rem;
+          margin: 6px 0;
+        }
+        .doc-editable-sheet li {
+          margin: 2px 0;
         }
         .doc-editable-sheet:focus {
           outline: none;
@@ -574,34 +832,31 @@ export function GoogleDocsDocumentEditor({
         }
       `}</style>
 
-      {/* ========================================================================= */}
-      {/* MENU SUPERIOR FIXO: CABEÇALHO + DEFINIÇÕES + ASSINATURAS (NÃO ROLA)       */}
-      {/* ========================================================================= */}
-      <div className="shrink-0 z-30 flex flex-col bg-white border-b border-zinc-200 select-none shadow-xs">
-        {/* 1. BARRA SUPERIOR (HEADER COM IDENTIDADE GESTÃO CURSOS) */}
-        <header className="bg-white border-b border-zinc-200 px-3 sm:px-6 py-2.5">
+      {/* MENU SUPERIOR FIXO */}
+      <div className="shrink-0 z-30 flex flex-col bg-white border-b border-slate-200 select-none shadow-xs">
+        {/* 1. BARRA SUPERIOR */}
+        <header className="bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5">
           <div className="flex flex-wrap items-center justify-between gap-3 w-full">
-            {/* BLOCO 1: Logo Gestão Cursos Programa Certo + Botão Voltar para Documentos */}
+            {/* Logo + Voltar */}
             <div className="flex items-center gap-2.5 sm:gap-3 shrink-0 flex-wrap">
               <div className="flex items-center gap-2 select-none shrink-0">
                 <img
                   src={LOGO_PROGRAMA_CERTO_BASE64 || "/logo-programa-certo.png"}
                   alt="Logo Gestão Cursos Programa Certo"
-                  className="w-8 h-8 object-contain rounded-lg border border-zinc-200/80 shadow-2xs"
+                  className="w-8 h-8 object-contain rounded-lg border border-slate-200 shadow-2xs"
                 />
                 <div className="flex flex-col">
                   <span className="font-black text-xs text-[#0b439c] leading-none">Gestão Cursos</span>
-                  <span className="font-bold text-[9px] text-zinc-500 leading-none mt-0.5">Programa Certo</span>
+                  <span className="font-bold text-[9px] text-slate-500 leading-none mt-0.5">Programa Certo</span>
                 </div>
               </div>
 
-              <div className="h-6 w-px bg-zinc-200 hidden sm:block shrink-0" />
+              <div className="h-6 w-px bg-slate-200 hidden sm:block shrink-0" />
 
-              {/* Botão com setinha de Voltar: "Voltar para Documentos" */}
               <button
                 type="button"
                 onClick={handleBackAction}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 text-zinc-800 font-bold text-xs transition-colors cursor-pointer border border-zinc-200 shrink-0"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition-colors cursor-pointer border border-slate-200 shrink-0"
                 title="Voltar para a lista de Documentos"
               >
                 <ArrowLeft className="w-4 h-4 text-[#0b439c]" />
@@ -609,24 +864,27 @@ export function GoogleDocsDocumentEditor({
               </button>
             </div>
 
-            {/* BLOCO 2: Nome do Documento (PERMANENTE no arquivo) + Pasta */}
-            <div className="flex items-center gap-2 flex-1 min-w-[240px] max-w-xl flex-wrap">
+            {/* Nome do Documento + ID + Pasta */}
+            <div className="flex items-center gap-2 flex-1 min-w-[240px] max-w-2xl flex-wrap">
+              <span className="text-[11px] font-mono font-bold text-slate-500 bg-slate-100 border border-slate-200 px-2 py-1 rounded-lg tabular-nums shrink-0">
+                ID #{initialDoc.id}
+              </span>
+
               <input
                 type="text"
                 value={docTitulo}
                 onChange={(e) => setDocTitulo(e.target.value)}
                 placeholder="Nome do documento..."
-                className="flex-1 min-w-[160px] text-xs sm:text-sm font-black text-zinc-900 bg-transparent hover:bg-zinc-50 focus:bg-white focus:ring-2 focus:ring-blue-500/30 px-2 py-1 rounded-lg border border-transparent hover:border-zinc-300 focus:border-[#0b439c] outline-none transition-all truncate"
-                title="Nome do arquivo do documento (permanente, não muda ao formatar títulos no texto)"
+                className="flex-1 min-w-[160px] text-xs sm:text-sm font-black text-slate-900 bg-transparent hover:bg-slate-50 focus:bg-white focus:ring-2 focus:ring-blue-500/30 px-2.5 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-[#0b439c] outline-none transition-all truncate"
+                title="Nome oficial do documento (permanente, não muda ao formatar títulos no texto)"
               />
 
-              {/* Seletor de Pasta */}
-              <div className="flex items-center gap-1.5 px-2.5 py-1 bg-zinc-100 hover:bg-zinc-200/80 rounded-xl border border-zinc-200 text-xs font-semibold shrink-0 transition-colors">
+              <div className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 hover:bg-slate-200/80 rounded-xl border border-slate-200 text-xs font-semibold shrink-0 transition-colors">
                 <Folder className="w-3.5 h-3.5 text-[#0b439c] shrink-0" />
                 <select
                   value={docPastaId || ""}
                   onChange={(e) => setDocPastaId(e.target.value || null)}
-                  className="bg-transparent border-0 outline-none text-zinc-700 text-xs font-bold cursor-pointer pr-1"
+                  className="bg-transparent border-0 outline-none text-slate-700 text-xs font-bold cursor-pointer pr-1"
                   title="Pasta onde este documento está alocado"
                 >
                   <option value="">Sem pasta</option>
@@ -639,9 +897,8 @@ export function GoogleDocsDocumentEditor({
               </div>
             </div>
 
-            {/* BLOCO 3: Botões de Ação */}
+            {/* Botões de Ação */}
             <div className="flex items-center gap-2 flex-wrap shrink-0">
-              {/* Status de Salvamento */}
               <div className="hidden xl:flex items-center gap-1.5 text-xs font-semibold shrink-0">
                 {isSaving ? (
                   <span className="text-amber-600 flex items-center gap-1">
@@ -649,7 +906,7 @@ export function GoogleDocsDocumentEditor({
                     Salvando...
                   </span>
                 ) : hasUnsavedChanges ? (
-                  <span className="text-zinc-400">Alterações pendentes</span>
+                  <span className="text-slate-400">Alterações pendentes</span>
                 ) : (
                   <span className="text-emerald-700 flex items-center gap-1">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
@@ -661,7 +918,7 @@ export function GoogleDocsDocumentEditor({
               <button
                 type="button"
                 onClick={() => openDocumentPdfInBrowser(currentDocItem)}
-                className="px-2.5 sm:px-3 py-1.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-zinc-200"
+                className="px-2.5 sm:px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-slate-200"
                 title="Abrir PDF na Web"
               >
                 <ExternalLink className="w-3.5 h-3.5 text-[#0b439c]" />
@@ -672,10 +929,7 @@ export function GoogleDocsDocumentEditor({
                 type="button"
                 onClick={() => {
                   const ok = downloadDocumentPdf(currentDocItem);
-                  if (ok) {
-                    setFeedbackToast("Download do PDF iniciado!");
-                    setTimeout(() => setFeedbackToast(null), 3000);
-                  }
+                  if (ok) showToast("Download do PDF iniciado!", 3000);
                 }}
                 className="px-2.5 sm:px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-[#0b439c] rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-blue-200"
                 title="Baixar arquivo PDF com o nome do documento no dispositivo"
@@ -687,10 +941,10 @@ export function GoogleDocsDocumentEditor({
               <button
                 type="button"
                 onClick={() => printDocumentInBrowser(currentDocItem)}
-                className="px-2.5 sm:px-3 py-1.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-zinc-200"
+                className="px-2.5 sm:px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-slate-200"
                 title="Imprimir documento oficial"
               >
-                <Printer className="w-3.5 h-3.5 text-zinc-700" />
+                <Printer className="w-3.5 h-3.5 text-slate-700" />
                 <span>Imprimir</span>
               </button>
 
@@ -699,13 +953,9 @@ export function GoogleDocsDocumentEditor({
                 onClick={handleSave}
                 disabled={isSaving}
                 className="px-3 sm:px-4 py-1.5 bg-[#0b439c] hover:bg-blue-800 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-md shadow-blue-900/15 cursor-pointer disabled:opacity-50"
-                title="Salvar alterações no documento e formato HTML"
+                title="Salvar alterações no documento e código HTML"
               >
-                {isSaving ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
+                {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                 <span>Salvar Alterações</span>
               </button>
 
@@ -723,245 +973,291 @@ export function GoogleDocsDocumentEditor({
           </div>
         </header>
 
-        {/* ========================================================================= */}
-        {/* 2. BARRA DE FERRAMENTAS: TÍTULO DINÂMICO, DOCUMENTO, ASSINATURAS          */}
-        {/* ========================================================================= */}
-        <div className="bg-[#f8fafc] px-3 sm:px-6 py-2 flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
-          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-            {/* SEÇÃO 1: DEFINIÇÕES PARA TÍTULO */}
-            <div className="flex items-center gap-1.5 p-1 bg-white rounded-xl border border-zinc-200 shadow-2xs flex-wrap">
-              <span className="text-[10px] font-black uppercase tracking-wider text-[#0b439c] bg-blue-50 px-2 py-1 rounded-md border border-blue-200 select-none">
-                Definições para Título
-              </span>
-
-              {/* BOTÃO DINÂMICO CONFORME SOLICITADO:
-                  - Quando NÃO é título: "Mudar texto selecionado para o tipo título"
-                  - Quando É título: "Mudar texto selecionado para não título"
-              */}
+        {/* 2. BARRA DE FORMATAÇÃO RICA HTML (MAIS LETRAS, TAMANHO, NEGRITO, ITÁLICO, SUBLINHADO, CORES, TÍTULO, ALINHAMENTO, LISTAS, ASSINATURAS) */}
+        <div className="bg-slate-50 px-3 sm:px-6 py-2 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Desfazer / Refazer */}
+            <div className="flex items-center bg-white border border-slate-200 rounded-xl p-0.5 shadow-2xs">
               <button
                 type="button"
-                onClick={handleToggleSelectedTitle}
-                className={`px-2.5 py-1 text-xs font-black rounded-lg transition-all flex items-center gap-1.5 cursor-pointer border ${
-                  isCurrentSelectionTitle
-                    ? "bg-[#0b439c] text-white border-blue-900 shadow-xs"
-                    : "bg-blue-50/70 hover:bg-blue-100 text-[#0b439c] border-blue-200"
-                }`}
-                title={
-                  isCurrentSelectionTitle
-                    ? "Reverter trecho selecionado para texto normal"
-                    : "Transformar trecho selecionado em título do documento"
-                }
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runEditorCommand("undo")}
+                className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                title="Desfazer (Ctrl+Z)"
               >
-                {isCurrentSelectionTitle ? (
-                  <>
-                    <RotateCcw className="w-3.5 h-3.5 text-white" />
-                    <span className="text-[11px]">Mudar texto selecionado para não título</span>
-                  </>
-                ) : (
-                  <>
-                    <Heading className="w-3.5 h-3.5 text-[#0b439c]" />
-                    <span className="text-[11px]">Mudar texto selecionado para o tipo título</span>
-                  </>
-                )}
+                <Undo2 className="w-3.5 h-3.5" />
               </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runEditorCommand("redo")}
+                className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                title="Refazer (Ctrl+Y)"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
 
-              {/* Tamanho da Fonte do Título [-] [num] [+] */}
-              <div className="flex items-center bg-zinc-50 border border-zinc-200 rounded-lg p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setDocTamanhoTitulo((prev) => Math.max(12, prev - 1))}
-                  className="w-5 h-6 flex items-center justify-center font-bold text-xs text-zinc-600 hover:bg-zinc-200 rounded cursor-pointer"
-                  title="Diminuir fonte do título"
+            {/* MAIS LETRAS (Fonte) + TAMANHO */}
+            <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl p-1 shadow-2xs">
+              <div className="flex items-center gap-1 pl-1">
+                <Type className="w-3.5 h-3.5 text-[#0b439c] shrink-0" />
+                <select
+                  value={activeFormats.fontFamily}
+                  onChange={(e) => handleChangeFontFamily(e.target.value)}
+                  className="bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 outline-none cursor-pointer max-w-[140px]"
+                  title="Tipo de letra (Fonte)"
                 >
-                  -
-                </button>
-                <span className="px-1.5 text-xs font-black text-zinc-800 min-w-6 text-center">
-                  {docTamanhoTitulo}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDocTamanhoTitulo((prev) => Math.min(36, prev + 1))}
-                  className="w-5 h-6 flex items-center justify-center font-bold text-xs text-zinc-600 hover:bg-zinc-200 rounded cursor-pointer"
-                  title="Aumentar fonte do título"
-                >
-                  +
-                </button>
+                  {AVAILABLE_FONTS.map((f) => (
+                    <option key={f.label} value={f.value} style={{ fontFamily: f.value }}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              {/* Negrito do Título */}
-              <button
-                type="button"
-                onClick={() =>
-                  setDocEstiloTitulo((prev) => (prev === "negrito" ? "normal" : "negrito"))
-                }
-                className={`w-6 h-6 flex items-center justify-center rounded-lg font-black text-xs transition-colors cursor-pointer ${
-                  docEstiloTitulo === "negrito"
-                    ? "bg-[#0b439c] text-white shadow-xs"
-                    : "text-zinc-600 hover:bg-zinc-100"
-                }`}
-                title="Alternar negrito padrão dos títulos"
-              >
-                <Bold className="w-3.5 h-3.5" />
-              </button>
+              <div className="h-5 w-px bg-slate-200" />
 
-              {/* Alinhamento do Título */}
-              <div className="flex items-center bg-zinc-50 border border-zinc-200 rounded-lg p-0.5">
+              {/* Stepper + Dropdown de Tamanho */}
+              <div className="flex items-center gap-0.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    setDocAlinhamentoTitulo("left");
-                    handleApplyAlignment("left");
-                  }}
-                  className={`p-1 rounded cursor-pointer ${
-                    docAlinhamentoTitulo === "left"
-                      ? "bg-[#0b439c] text-white"
-                      : "text-zinc-600 hover:bg-zinc-200"
-                  }`}
-                  title="Alinhar título à esquerda"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleApplyFontSizePx(activeFormats.fontSize - 1)}
+                  className="w-6 h-7 flex items-center justify-center text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  title="Diminuir tamanho da letra"
                 >
-                  <AlignLeft className="w-3 h-3" />
+                  <Minus className="w-3 h-3" />
                 </button>
+                <select
+                  value={
+                    FONT_SIZE_PRESETS.includes(activeFormats.fontSize)
+                      ? activeFormats.fontSize
+                      : activeFormats.fontSize
+                  }
+                  onChange={(e) => handleApplyFontSizePx(Number(e.target.value))}
+                  className="bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg px-1.5 py-1 text-xs font-black text-slate-800 outline-none cursor-pointer tabular-nums text-center"
+                  title="Tamanho da letra (px)"
+                >
+                  {!FONT_SIZE_PRESETS.includes(activeFormats.fontSize) && (
+                    <option value={activeFormats.fontSize}>{activeFormats.fontSize}</option>
+                  )}
+                  {FONT_SIZE_PRESETS.map((sz) => (
+                    <option key={sz} value={sz}>
+                      {sz}
+                    </option>
+                  ))}
+                </select>
                 <button
                   type="button"
-                  onClick={() => {
-                    setDocAlinhamentoTitulo("center");
-                    handleApplyAlignment("center");
-                  }}
-                  className={`p-1 rounded cursor-pointer ${
-                    docAlinhamentoTitulo === "center"
-                      ? "bg-[#0b439c] text-white"
-                      : "text-zinc-600 hover:bg-zinc-200"
-                  }`}
-                  title="Centralizar título"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleApplyFontSizePx(activeFormats.fontSize + 1)}
+                  className="w-6 h-7 flex items-center justify-center text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  title="Aumentar tamanho da letra"
                 >
-                  <AlignCenter className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDocAlinhamentoTitulo("right");
-                    handleApplyAlignment("right");
-                  }}
-                  className={`p-1 rounded cursor-pointer ${
-                    docAlinhamentoTitulo === "right"
-                      ? "bg-[#0b439c] text-white"
-                      : "text-zinc-600 hover:bg-zinc-200"
-                  }`}
-                  title="Alinhar título à direita"
-                >
-                  <AlignRight className="w-3 h-3" />
+                  <Plus className="w-3 h-3" />
                 </button>
               </div>
             </div>
 
-            {/* SEÇÃO 2: DEFINIÇÕES PARA DOCUMENTO (CONTEÚDO) */}
-            <div className="flex items-center gap-1.5 p-1 bg-white rounded-xl border border-zinc-200 shadow-2xs flex-wrap">
-              <span className="text-[10px] font-black uppercase tracking-wider text-zinc-700 bg-zinc-100 px-2 py-1 rounded-md border border-zinc-300 select-none">
-                Definições para Documento
-              </span>
-
-              {/* Tamanho da Fonte do Conteúdo [-] [num] [+] */}
-              <div className="flex items-center bg-zinc-50 border border-zinc-200 rounded-lg p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setDocTamanhoConteudo((prev) => Math.max(9, prev - 1))}
-                  className="w-5 h-6 flex items-center justify-center font-bold text-xs text-zinc-600 hover:bg-zinc-200 rounded cursor-pointer"
-                  title="Diminuir fonte do texto"
-                >
-                  -
-                </button>
-                <span className="px-1.5 text-xs font-black text-zinc-800 min-w-6 text-center">
-                  {docTamanhoConteudo}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDocTamanhoConteudo((prev) => Math.min(28, prev + 1))}
-                  className="w-5 h-6 flex items-center justify-center font-bold text-xs text-zinc-600 hover:bg-zinc-200 rounded cursor-pointer"
-                  title="Aumentar fonte do texto"
-                >
-                  +
-                </button>
-              </div>
-
-              {/* Negrito do Conteúdo */}
+            {/* ESTILOS: Negrito, Itálico, Sublinhado, Tachado, Cor, Limpar */}
+            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 shadow-2xs relative">
               <button
                 type="button"
-                onClick={handleToggleBold}
-                className="w-6 h-6 flex items-center justify-center rounded-lg font-black text-xs text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer border border-zinc-200"
-                title="Aplicar/remover negrito no texto selecionado"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runEditorCommand("bold")}
+                className={`w-7 h-7 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                  activeFormats.bold
+                    ? "bg-[#0b439c] text-white shadow-xs"
+                    : "text-slate-700 hover:bg-slate-100"
+                }`}
+                title="Negrito (Ctrl+B)"
               >
-                <Bold className="w-3.5 h-3.5" />
+                <Bold className="w-3.5 h-3.5 stroke-[2.6]" />
               </button>
 
-              {/* Alinhamentos do Conteúdo */}
-              <div className="flex items-center bg-zinc-50 border border-zinc-200 rounded-lg p-0.5">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runEditorCommand("italic")}
+                className={`w-7 h-7 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                  activeFormats.italic
+                    ? "bg-[#0b439c] text-white shadow-xs"
+                    : "text-slate-700 hover:bg-slate-100"
+                }`}
+                title="Itálico (Ctrl+I)"
+              >
+                <Italic className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runEditorCommand("underline")}
+                className={`w-7 h-7 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                  activeFormats.underline
+                    ? "bg-[#0b439c] text-white shadow-xs"
+                    : "text-slate-700 hover:bg-slate-100"
+                }`}
+                title="Sublinhado (Ctrl+U)"
+              >
+                <Underline className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runEditorCommand("strikeThrough")}
+                className={`w-7 h-7 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                  activeFormats.strikeThrough
+                    ? "bg-[#0b439c] text-white shadow-xs"
+                    : "text-slate-700 hover:bg-slate-100"
+                }`}
+                title="Tachado"
+              >
+                <Strikethrough className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="h-5 w-px bg-slate-200 mx-0.5" />
+
+              {/* Seletor de Cor */}
+              <div className="relative">
                 <button
                   type="button"
-                  onClick={() => {
-                    setDocAlinhamentoConteudo("left");
-                    handleApplyAlignment("left");
-                  }}
-                  className={`p-1 rounded cursor-pointer ${
-                    docAlinhamentoConteudo === "left"
-                      ? "bg-[#0b439c] text-white"
-                      : "text-zinc-600 hover:bg-zinc-200"
-                  }`}
-                  title="Alinhar à esquerda"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setIsColorMenuOpen((prev) => !prev)}
+                  className="h-7 px-2 flex items-center gap-1 rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  title="Cor do texto"
                 >
-                  <AlignLeft className="w-3 h-3" />
+                  <Palette className="w-3.5 h-3.5" />
+                  <span
+                    className="w-3 h-3 rounded-full border border-slate-300"
+                    style={{ backgroundColor: activeFormats.color }}
+                  />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDocAlinhamentoConteudo("center");
-                    handleApplyAlignment("center");
-                  }}
-                  className={`p-1 rounded cursor-pointer ${
-                    docAlinhamentoConteudo === "center"
-                      ? "bg-[#0b439c] text-white"
-                      : "text-zinc-600 hover:bg-zinc-200"
-                  }`}
-                  title="Centralizar"
-                >
-                  <AlignCenter className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDocAlinhamentoConteudo("right");
-                    handleApplyAlignment("right");
-                  }}
-                  className={`p-1 rounded cursor-pointer ${
-                    docAlinhamentoConteudo === "right"
-                      ? "bg-[#0b439c] text-white"
-                      : "text-zinc-600 hover:bg-zinc-200"
-                  }`}
-                  title="Alinhar à direita"
-                >
-                  <AlignRight className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDocAlinhamentoConteudo("justify");
-                    handleApplyAlignment("justify");
-                  }}
-                  className={`p-1 rounded cursor-pointer ${
-                    docAlinhamentoConteudo === "justify"
-                      ? "bg-[#0b439c] text-white"
-                      : "text-zinc-600 hover:bg-zinc-200"
-                  }`}
-                  title="Justificado"
-                >
-                  <AlignJustify className="w-3 h-3" />
-                </button>
+
+                {isColorMenuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setIsColorMenuOpen(false)} />
+                    <div className="absolute left-0 top-full mt-1.5 bg-white border border-slate-200 rounded-xl shadow-xl p-2 z-50 flex items-center gap-1.5">
+                      {TEXT_COLOR_SWATCHES.map((swatch) => (
+                        <button
+                          key={swatch.value}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            runEditorCommand("foreColor", swatch.value);
+                            setIsColorMenuOpen(false);
+                          }}
+                          title={swatch.label}
+                          className="w-6 h-6 rounded-full border border-slate-300 hover:scale-110 transition-transform cursor-pointer"
+                          style={{ backgroundColor: swatch.value }}
+                        />
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
+
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runEditorCommand("removeFormat")}
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+                title="Limpar formatação do trecho selecionado"
+              >
+                <RemoveFormatting className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* ALINHAMENTOS + LISTAS */}
+            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 shadow-2xs">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleApplyAlignment("left")}
+                className={`p-1.5 rounded-lg cursor-pointer ${
+                  activeFormats.align === "left"
+                    ? "bg-[#0b439c] text-white"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+                title="Alinhar à esquerda"
+              >
+                <AlignLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleApplyAlignment("center")}
+                className={`p-1.5 rounded-lg cursor-pointer ${
+                  activeFormats.align === "center"
+                    ? "bg-[#0b439c] text-white"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+                title="Centralizar"
+              >
+                <AlignCenter className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleApplyAlignment("right")}
+                className={`p-1.5 rounded-lg cursor-pointer ${
+                  activeFormats.align === "right"
+                    ? "bg-[#0b439c] text-white"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+                title="Alinhar à direita"
+              >
+                <AlignRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleApplyAlignment("justify")}
+                className={`p-1.5 rounded-lg cursor-pointer ${
+                  activeFormats.align === "justify"
+                    ? "bg-[#0b439c] text-white"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+                title="Justificado"
+              >
+                <AlignJustify className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="h-5 w-px bg-slate-200 mx-0.5" />
+
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runEditorCommand("insertUnorderedList")}
+                className={`p-1.5 rounded-lg cursor-pointer ${
+                  activeFormats.unorderedList
+                    ? "bg-[#0b439c] text-white"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+                title="Lista com marcadores"
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runEditorCommand("insertOrderedList")}
+                className={`p-1.5 rounded-lg cursor-pointer ${
+                  activeFormats.orderedList
+                    ? "bg-[#0b439c] text-white"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+                title="Lista numerada"
+              >
+                <ListOrdered className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
-          {/* SEÇÃO 3: CONFIGURAÇÃO DE ASSINATURAS */}
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* BOTÃO DE ASSINATURAS EM PÁGINAS COM POPOVER ABRINDO PARA O INTERIOR */}
+          {/* ASSINATURAS EM PÁGINAS (ABRE PARA O INTERIOR: right-0) */}
+          <div className="flex items-center gap-2 shrink-0">
             <div className="relative">
               <button
                 type="button"
@@ -974,7 +1270,6 @@ export function GoogleDocsDocumentEditor({
                 <span className="w-2 h-2 rounded-full bg-blue-600 ml-0.5" />
               </button>
 
-              {/* PAINEL FLUTUANTE DE CONFIGURAÇÃO DE ASSINATURAS (ABRE PARA O INTERIOR: right-0) */}
               {isSignaturesPanelOpen && (
                 <>
                   <div
@@ -982,45 +1277,41 @@ export function GoogleDocsDocumentEditor({
                     onClick={() => setIsSignaturesPanelOpen(false)}
                   />
 
-                  <div className="absolute right-0 top-full mt-2 w-[calc(100vw-32px)] max-w-sm sm:w-96 max-h-[80vh] overflow-y-auto bg-white border border-zinc-200 rounded-2xl shadow-2xl p-4 z-50 space-y-4 animate-in fade-in zoom-in-95 duration-150">
-                    <div className="flex items-center justify-between border-b border-zinc-100 pb-2">
+                  <div className="absolute right-0 top-full mt-2 w-[calc(100vw-32px)] max-w-sm sm:w-96 max-h-[80vh] overflow-y-auto bg-white border border-slate-200 rounded-2xl shadow-2xl p-4 z-50 space-y-4">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                       <div className="flex items-center gap-1.5">
                         <PenTool className="w-4 h-4 text-[#0b439c]" />
-                        <span className="text-xs font-black text-zinc-900 uppercase tracking-wider">
+                        <span className="text-xs font-black text-slate-900 uppercase tracking-wider">
                           Assinaturas em Páginas
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => setIsSignaturesPanelOpen(false)}
-                        className="p-1 text-zinc-400 hover:text-zinc-700 rounded-lg cursor-pointer"
+                        className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
                       >
                         <X className="w-4 h-4" />
                       </button>
                     </div>
 
-                    <p className="text-[11px] text-zinc-500 leading-relaxed">
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
                       Escolha quais assinaturas incluir e selecione se aparecem sempre na <strong>Última página</strong> ou em <strong>Páginas específicas</strong> (ex: 1, 4, 6).
                     </p>
 
                     <div className="space-y-3">
-                      {/* 1. Assinatura Programa Certo */}
-                      <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2">
-                        <div className="flex items-center justify-between">
-                          <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-zinc-800">
-                            <input
-                              type="checkbox"
-                              checked={incluirAssinaturaProgramaCerto}
-                              onChange={(e) => setIncluirAssinaturaProgramaCerto(e.target.checked)}
-                              className="rounded text-[#0b439c] cursor-pointer"
-                            />
-                            <span>Assinatura Programa Certo</span>
-                          </label>
-                        </div>
-
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                        <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={incluirAssinaturaProgramaCerto}
+                            onChange={(e) => setIncluirAssinaturaProgramaCerto(e.target.checked)}
+                            className="rounded text-[#0b439c] cursor-pointer"
+                          />
+                          <span>Assinatura Programa Certo</span>
+                        </label>
                         {incluirAssinaturaProgramaCerto && (
                           <div className="pl-6 space-y-1.5 pt-1">
-                            <span className="text-[10px] font-bold text-zinc-500 uppercase">Páginas:</span>
+                            <span className="text-[10px] font-bold text-slate-500 uppercase">Páginas:</span>
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
@@ -1028,7 +1319,7 @@ export function GoogleDocsDocumentEditor({
                                 className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
                                   paginasProgramaCerto.trim().toLowerCase() === "ultima"
                                     ? "bg-[#0b439c] text-white"
-                                    : "bg-zinc-200 text-zinc-700 hover:bg-zinc-300"
+                                    : "bg-slate-200 text-slate-700 hover:bg-slate-300"
                                 }`}
                               >
                                 Última página
@@ -1038,30 +1329,26 @@ export function GoogleDocsDocumentEditor({
                                 value={paginasProgramaCerto === "ultima" ? "" : paginasProgramaCerto}
                                 onChange={(e) => setPaginasProgramaCerto(e.target.value || "ultima")}
                                 placeholder="Ex: 1, 4, 6"
-                                className="flex-1 px-2 py-1 bg-white border border-zinc-300 rounded text-xs font-medium text-zinc-800 outline-none focus:border-[#0b439c]"
+                                className="flex-1 px-2 py-1 bg-white border border-slate-300 rounded text-xs font-medium text-slate-800 outline-none focus:border-[#0b439c]"
                               />
                             </div>
                           </div>
                         )}
                       </div>
 
-                      {/* 2. Assinatura Coordenação */}
-                      <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2">
-                        <div className="flex items-center justify-between">
-                          <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-zinc-800">
-                            <input
-                              type="checkbox"
-                              checked={incluirAssinaturaCordenacao}
-                              onChange={(e) => setIncluirAssinaturaCordenacao(e.target.checked)}
-                              className="rounded text-[#0b439c] cursor-pointer"
-                            />
-                            <span>Assinatura Coordenação</span>
-                          </label>
-                        </div>
-
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                        <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={incluirAssinaturaCordenacao}
+                            onChange={(e) => setIncluirAssinaturaCordenacao(e.target.checked)}
+                            className="rounded text-[#0b439c] cursor-pointer"
+                          />
+                          <span>Assinatura Coordenação</span>
+                        </label>
                         {incluirAssinaturaCordenacao && (
                           <div className="pl-6 space-y-1.5 pt-1">
-                            <span className="text-[10px] font-bold text-zinc-500 uppercase">Páginas:</span>
+                            <span className="text-[10px] font-bold text-slate-500 uppercase">Páginas:</span>
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
@@ -1069,7 +1356,7 @@ export function GoogleDocsDocumentEditor({
                                 className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
                                   paginasCordenacao.trim().toLowerCase() === "ultima"
                                     ? "bg-[#0b439c] text-white"
-                                    : "bg-zinc-200 text-zinc-700 hover:bg-zinc-300"
+                                    : "bg-slate-200 text-slate-700 hover:bg-slate-300"
                                 }`}
                               >
                                 Última página
@@ -1079,30 +1366,26 @@ export function GoogleDocsDocumentEditor({
                                 value={paginasCordenacao === "ultima" ? "" : paginasCordenacao}
                                 onChange={(e) => setPaginasCordenacao(e.target.value || "ultima")}
                                 placeholder="Ex: 2"
-                                className="flex-1 px-2 py-1 bg-white border border-zinc-300 rounded text-xs font-medium text-zinc-800 outline-none focus:border-[#0b439c]"
+                                className="flex-1 px-2 py-1 bg-white border border-slate-300 rounded text-xs font-medium text-slate-800 outline-none focus:border-[#0b439c]"
                               />
                             </div>
                           </div>
                         )}
                       </div>
 
-                      {/* 3. Assinatura do Aluno */}
-                      <div className="p-3 bg-zinc-50 border border-zinc-200 rounded-xl space-y-2">
-                        <div className="flex items-center justify-between">
-                          <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-zinc-800">
-                            <input
-                              type="checkbox"
-                              checked={incluirAssinaturaAluno}
-                              onChange={(e) => setIncluirAssinaturaAluno(e.target.checked)}
-                              className="rounded text-[#0b439c] cursor-pointer"
-                            />
-                            <span>Assinatura do Aluno</span>
-                          </label>
-                        </div>
-
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                        <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={incluirAssinaturaAluno}
+                            onChange={(e) => setIncluirAssinaturaAluno(e.target.checked)}
+                            className="rounded text-[#0b439c] cursor-pointer"
+                          />
+                          <span>Assinatura do Aluno</span>
+                        </label>
                         {incluirAssinaturaAluno && (
                           <div className="pl-6 space-y-1.5 pt-1">
-                            <span className="text-[10px] font-bold text-zinc-500 uppercase">Páginas:</span>
+                            <span className="text-[10px] font-bold text-slate-500 uppercase">Páginas:</span>
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
@@ -1110,7 +1393,7 @@ export function GoogleDocsDocumentEditor({
                                 className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
                                   paginasAluno.trim().toLowerCase() === "ultima"
                                     ? "bg-[#0b439c] text-white"
-                                    : "bg-zinc-200 text-zinc-700 hover:bg-zinc-300"
+                                    : "bg-slate-200 text-slate-700 hover:bg-slate-300"
                                 }`}
                               >
                                 Última página
@@ -1120,7 +1403,7 @@ export function GoogleDocsDocumentEditor({
                                 value={paginasAluno === "ultima" ? "" : paginasAluno}
                                 onChange={(e) => setPaginasAluno(e.target.value || "ultima")}
                                 placeholder="Ex: 1"
-                                className="flex-1 px-2 py-1 bg-white border border-zinc-300 rounded text-xs font-medium text-zinc-800 outline-none focus:border-[#0b439c]"
+                                className="flex-1 px-2 py-1 bg-white border border-slate-300 rounded text-xs font-medium text-slate-800 outline-none focus:border-[#0b439c]"
                               />
                             </div>
                           </div>
@@ -1128,7 +1411,7 @@ export function GoogleDocsDocumentEditor({
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-zinc-100 flex justify-end">
+                    <div className="pt-2 border-t border-slate-100 flex justify-end">
                       <button
                         type="button"
                         onClick={() => setIsSignaturesPanelOpen(false)}
@@ -1147,15 +1430,13 @@ export function GoogleDocsDocumentEditor({
 
       {/* Toast Feedback */}
       {feedbackToast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-zinc-900 text-white px-4 py-2.5 rounded-xl shadow-2xl text-xs font-bold flex items-center gap-2 animate-bounce">
-          <Sparkles className="w-4 h-4 text-yellow-400" />
+        <div className="fixed bottom-6 right-6 z-50 bg-[#0b439c] text-white px-4 py-2.5 rounded-xl shadow-2xl text-xs font-bold flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-amber-300" />
           <span>{feedbackToast}</span>
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* 3. ÁREA DAS FOLHAS A4 (ÚNICA PARTE QUE ROLA PARA CIMA E PARA BAIXO)       */}
-      {/* ========================================================================= */}
+      {/* ÁREA DAS FOLHAS A4 */}
       <main
         ref={containerRef}
         className="flex-1 min-h-0 py-8 px-2 sm:px-6 flex flex-col items-center overflow-y-auto overscroll-contain space-y-8 select-text"
@@ -1182,12 +1463,11 @@ export function GoogleDocsDocumentEditor({
 
           return (
             <React.Fragment key={pageNumber}>
-              {/* Linha divisória de corte de página limpa */}
               {pIdx > 0 && (
                 <div className="w-full max-w-[794px] flex items-center justify-between gap-3 py-1 select-none">
-                  <div className="h-px bg-zinc-300 flex-1 border-t border-dashed border-zinc-400" />
-                  <div className="flex items-center gap-2 bg-white px-3 py-1 rounded-full border border-zinc-300 shadow-2xs">
-                    <span className="text-[10px] font-black uppercase tracking-widest text-zinc-500">
+                  <div className="h-px bg-slate-300 flex-1 border-t border-dashed border-slate-400" />
+                  <div className="flex items-center gap-2 bg-white px-3 py-1 rounded-full border border-slate-300 shadow-2xs">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-500 tabular-nums">
                       Página {pageNumber} • Início da Folha
                     </span>
                     {pagesHtml.length > 1 && (
@@ -1201,20 +1481,18 @@ export function GoogleDocsDocumentEditor({
                       </button>
                     )}
                   </div>
-                  <div className="h-px bg-zinc-300 flex-1 border-t border-dashed border-zinc-400" />
+                  <div className="h-px bg-slate-300 flex-1 border-t border-dashed border-slate-400" />
                 </div>
               )}
 
-              {/* Wrapper da Folha com escala responsiva */}
               <div
                 style={{
                   width: `${scaledW}px`,
                   height: `${scaledH}px`,
                   position: "relative",
                 }}
-                className="shrink-0 transition-all shadow-2xl rounded-xs border border-zinc-300 bg-white"
+                className="shrink-0 transition-all shadow-2xl rounded-xs border border-slate-300 bg-white"
               >
-                {/* Folha A4 física em tamanho exato 794x1123 onde a edição acontece DIRETAMENTE */}
                 <div
                   className="bg-white text-zinc-900 p-8 sm:p-12 flex flex-col justify-between"
                   style={{
@@ -1233,38 +1511,37 @@ export function GoogleDocsDocumentEditor({
                     editableRefs.current[pIdx]?.focus();
                   }}
                 >
-                  {/* TOPO: CABEÇALHO OFICIAL FIXO DA FOLHA */}
+                  {/* TOPO DA FOLHA */}
                   <div className="flex-1 flex flex-col min-h-0">
-                    <div className="flex items-center justify-between border-b border-zinc-200 pb-3 mb-6 shrink-0 select-none">
+                    <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-6 shrink-0 select-none">
                       <div className="flex items-center gap-3">
                         <img
                           src={LOGO_PROGRAMA_CERTO_BASE64 || "/logo-programa-certo.png"}
                           alt="Logo Gestão Cursos Programa Certo"
-                          className="w-10 h-10 rounded-xl object-contain shadow-2xs border border-zinc-200/80 shrink-0"
+                          className="w-10 h-10 rounded-xl object-contain shadow-2xs border border-slate-200 shrink-0"
                         />
                         <div className="flex flex-col justify-center">
-                          <h1 className="text-lg font-black text-zinc-900 leading-none">
+                          <h1 className="text-lg font-black text-slate-900 leading-none">
                             Gestão <span className="text-[#0b439c]">Cursos</span>
                           </h1>
-                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-500 mt-0.5">
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mt-0.5">
                             Programa Certo
                           </span>
                         </div>
                       </div>
 
-                      {/* Badge da Folha */}
-                      <div className="px-3 py-1 bg-blue-50 border border-blue-200/80 rounded-lg text-[10px] font-black text-[#0b439c] uppercase tracking-wider">
+                      <div className="px-3 py-1 bg-blue-50 border border-blue-200 rounded-lg text-[10px] font-black text-[#0b439c] uppercase tracking-wider">
                         {isFirstPage ? "DOCUMENTO OFICIAL" : `CONTINUAÇÃO • PÁG. ${pageNumber}`}
                       </div>
                     </div>
 
-                    {/* CORPO DO DOCUMENTO: ÁREA EDITÁVEL COM CÓDIGO HTML INTEGRADO */}
+                    {/* CORPO EDITÁVEL HTML */}
                     <div className="w-full flex-1 flex flex-col min-h-0 relative overflow-y-auto overscroll-contain">
                       <div
                         ref={(el) => {
                           editableRefs.current[pIdx] = el;
                           if (el && !el.hasAttribute("data-mounted")) {
-                            el.innerHTML = pageHtml;
+                            el.innerHTML = sanitizeDocumentHtml(pageHtml);
                             el.setAttribute("data-mounted", "true");
                           }
                         }}
@@ -1274,14 +1551,14 @@ export function GoogleDocsDocumentEditor({
                         onInput={(e) => {
                           const target = e.currentTarget;
                           handlePageHtmlInput(pIdx, target.innerHTML);
-                          checkSelectionIsTitle();
+                          syncSelectionToolbarState();
                         }}
                         onFocus={() => {
                           setActivePageIndex(pIdx);
-                          checkSelectionIsTitle();
+                          syncSelectionToolbarState();
                         }}
-                        onKeyUp={checkSelectionIsTitle}
-                        onMouseUp={checkSelectionIsTitle}
+                        onKeyUp={syncSelectionToolbarState}
+                        onMouseUp={syncSelectionToolbarState}
                         className="doc-editable-sheet w-full flex-1 min-h-[300px] outline-none select-text cursor-text"
                         style={{
                           minHeight: sigs.hasAny ? "580px" : "750px",
@@ -1290,17 +1567,15 @@ export function GoogleDocsDocumentEditor({
                     </div>
                   </div>
 
-                  {/* BASE DA FOLHA: ASSINATURAS E RODAPÉ OFICIAL FIXO */}
+                  {/* BASE DA FOLHA */}
                   <div className="mt-auto pt-4 shrink-0 select-none">
-                    {/* ASSINATURAS DESIGNADAS PARA ESTA PÁGINA */}
                     {sigs.hasAny && (
-                      <div className="border border-zinc-300 rounded-xl p-4 bg-white mb-5 shadow-2xs">
-                        <div className="text-[9px] font-black uppercase tracking-wider text-zinc-400 mb-5 text-center">
+                      <div className="border border-slate-300 rounded-xl p-4 bg-white mb-5 shadow-2xs">
+                        <div className="text-[9px] font-black uppercase tracking-wider text-slate-400 mb-5 text-center">
                           HOMOLOGAÇÃO E ASSINATURAS INSTITUCIONAIS
                         </div>
 
                         <div className="flex items-end justify-between gap-6 w-full">
-                          {/* Assinatura Programa Certo */}
                           {sigs.hasProgramaCerto && (
                             <div className="flex-1 min-w-0 text-center flex flex-col items-center">
                               <div className="flex items-center justify-center gap-1.5 mb-2">
@@ -1309,43 +1584,41 @@ export function GoogleDocsDocumentEditor({
                                   alt="Logo Gestão Cursos Programa Certo"
                                   className="w-5 h-5 rounded object-contain shrink-0"
                                 />
-                                <span className="text-xs font-black text-zinc-900 truncate">
+                                <span className="text-xs font-black text-slate-900 truncate">
                                   Programa <span className="text-[#0b439c]">Certo</span>
                                 </span>
                               </div>
-                              <div className="w-full border-t border-zinc-800 mb-1.5" />
-                              <div className="text-xs font-extrabold text-zinc-900 truncate w-full">
+                              <div className="w-full border-t border-slate-800 mb-1.5" />
+                              <div className="text-xs font-extrabold text-slate-900 truncate w-full">
                                 Gestor Responsável
                               </div>
-                              <div className="text-[10px] text-zinc-500 truncate w-full">
+                              <div className="text-[10px] text-slate-500 truncate w-full">
                                 Administração Programa Certo
                               </div>
                             </div>
                           )}
 
-                          {/* Assinatura Coordenação */}
                           {sigs.hasCordenacao && (
                             <div className="flex-1 min-w-0 text-center flex flex-col items-center">
                               <div className="h-7" />
-                              <div className="w-full border-t border-zinc-800 mb-1.5" />
-                              <div className="text-xs font-extrabold text-zinc-900 truncate w-full">
+                              <div className="w-full border-t border-slate-800 mb-1.5" />
+                              <div className="text-xs font-extrabold text-slate-900 truncate w-full">
                                 Data: ____ / ____ / ________
                               </div>
-                              <div className="text-[10px] text-zinc-500 truncate w-full">
+                              <div className="text-[10px] text-slate-500 truncate w-full">
                                 Visto da Coordenação
                               </div>
                             </div>
                           )}
 
-                          {/* Assinatura Aluno */}
                           {sigs.hasAluno && (
                             <div className="flex-1 min-w-0 text-center flex flex-col items-center">
                               <div className="h-7" />
-                              <div className="w-full border-t border-zinc-800 mb-1.5" />
-                              <div className="text-xs font-extrabold text-zinc-900 truncate w-full">
+                              <div className="w-full border-t border-slate-800 mb-1.5" />
+                              <div className="text-xs font-extrabold text-slate-900 truncate w-full">
                                 Assinatura do Aluno
                               </div>
-                              <div className="text-[10px] text-zinc-500 truncate w-full">
+                              <div className="text-[10px] text-slate-500 truncate w-full">
                                 Estudante / Responsável Legal
                               </div>
                             </div>
@@ -1354,17 +1627,16 @@ export function GoogleDocsDocumentEditor({
                       </div>
                     )}
 
-                    {/* RODAPÉ OFICIAL FIXO DA FOLHA */}
-                    <div className="border-t border-zinc-200 pt-2.5 flex items-center justify-between text-[10px] text-zinc-400 font-medium">
+                    <div className="border-t border-slate-200 pt-2.5 flex items-center justify-between text-[10px] text-slate-400 font-medium">
                       <div>
-                        <strong className="text-zinc-700 font-bold">Gestão Cursos Programa Certo</strong>
+                        <strong className="text-slate-700 font-bold">Gestão Cursos Programa Certo</strong>
                       </div>
-                      <div className="font-bold text-zinc-600">
+                      <div className="font-bold text-slate-600 tabular-nums">
                         {totalPagesCount > 1
                           ? `Página ${pageNumber} de ${totalPagesCount}`
                           : "Documento Oficial"}
                       </div>
-                      <div>
+                      <div className="tabular-nums">
                         Emitido em: {dataAtual} às {horaAtual}
                       </div>
                     </div>
@@ -1375,12 +1647,12 @@ export function GoogleDocsDocumentEditor({
           );
         })}
 
-        {/* BOTÃO DE ADICIONAR NOVA FOLHA: EXCLUSIVAMENTE NO FINAL DO DOCUMENTO */}
+        {/* BOTÃO DE ADICIONAR NOVA FOLHA NO FINAL */}
         <div className="w-full max-w-[794px] flex justify-center py-6 select-none">
           <button
             type="button"
             onClick={handleAddNewPage}
-            className="flex items-center gap-2 px-6 py-3 bg-white hover:bg-blue-50/60 text-[#0b439c] font-black text-xs sm:text-sm rounded-2xl border-2 border-dashed border-blue-200 hover:border-[#0b439c] shadow-xs hover:shadow-md transition-all cursor-pointer"
+            className="flex items-center gap-2 px-6 py-3 bg-white hover:bg-blue-50/70 text-[#0b439c] font-black text-xs sm:text-sm rounded-2xl border-2 border-dashed border-blue-200 hover:border-[#0b439c] shadow-xs hover:shadow-md transition-all cursor-pointer"
           >
             <Plus className="w-4 h-4 text-[#0b439c]" />
             <span>Adicionar próxima folha, página {totalPagesCount + 1}</span>

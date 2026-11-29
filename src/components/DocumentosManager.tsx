@@ -44,11 +44,11 @@ import { supabaseGeral, isSupabaseConfigured } from "../lib/supabase";
 import { LOGO_PROGRAMA_CERTO_BASE64 } from "../lib/logoBase64";
 import { openDocumentPdfInBrowser, printDocumentInBrowser, downloadDocumentPdf } from "../lib/generateDocumentPdf";
 import { GoogleDocsDocumentEditor } from "./GoogleDocsDocumentEditor";
+import { sanitizeDocumentHtml, stripHtmlToPlainText } from "../lib/sanitizeDocHtml";
 
 export interface DocFolder {
   id: string;
   matricula_usuario?: string;
-  id_usuario?: string;
   nome: string;
   nome_pasta?: string;
   criado_em: string;
@@ -57,16 +57,17 @@ export interface DocFolder {
 export interface DocumentItem {
   id: string;
   matricula_usuario?: string;
-  id_usuario?: string;
-  pasta_id: string | null; // null = sem pasta / fora de pasta
-  titulo: string;
+  pasta_id: string | null; // null = sem pasta / fora de pasta (TEXT na nova tabela)
+  nome_documento: string;
+  titulo: string; // Alias sincronizado com nome_documento
+  conteudo_html: string;
+  conteudo: string; // Alias sincronizado com conteudo_html
   tamanho_titulo?: string | number;
   estilo_titulo?: "negrito" | "normal";
   alinhamento_titulo?: "center" | "left" | "right";
-  conteudo: string;
   tamanho_conteudo?: string | number;
   alinhamento_conteudo?: "justify" | "left" | "center" | "right";
-  estilo_conteudo?: string; // Palavras em negrito separadas por vírgula ou 'tudo'
+  estilo_conteudo?: string;
   incluir_assinatura_programa_certo: boolean;
   incluir_assinatura_cordenacao: boolean;
   incluir_campo_assinatura_aluno: boolean;
@@ -150,6 +151,26 @@ export function paginateDocumentContent({
   const charsPerLine = Math.max(25, Math.floor(670 / (contentSize * 0.52)));
 
   const textToProcess = conteudo ?? "";
+
+  // Se o conteúdo for HTML rico (ou possuir PAGE_BREAK), fatiar exclusivamente por páginas definidas sem quebrar tags
+  if (textToProcess.includes("<!-- PAGE_BREAK -->") || /<(p|h[1-6]|div|ul|ol|li|span|br)[^>]*>/i.test(textToProcess)) {
+    const rawPages = textToProcess.includes("<!-- PAGE_BREAK -->")
+      ? textToProcess.split("<!-- PAGE_BREAK -->")
+      : textToProcess.includes("\f")
+      ? textToProcess.split("\f")
+      : [textToProcess];
+
+    const total = Math.max(1, rawPages.length);
+    return rawPages.map((htmlPage, idx) => ({
+      pageNumber: idx + 1,
+      totalPages: total,
+      isFirstPage: idx === 0,
+      isLastPage: idx === total - 1,
+      textSegments: [sanitizeDocumentHtml(htmlPage)],
+      hasSignaturesOnThisPage: hasSignatures && idx === total - 1,
+    }));
+  }
+
   const rawParagraphs = textToProcess.split("\n");
 
   const pages: { segments: string[] }[] = [{ segments: [] }];
@@ -257,12 +278,13 @@ export function RenderFormattedContent({
   estiloConteudo?: string;
   className?: string;
 }) {
-  // Se o conteúdo for código HTML, renderiza diretamente formatado
+  // Se o conteúdo for código HTML, sanitiza e renderiza formatado
   if (content && content.includes("<") && content.includes(">")) {
+    const safeHtml = sanitizeDocumentHtml(content);
     return (
       <div
-        className={`prose max-w-none text-inherit ${className || ""}`}
-        dangerouslySetInnerHTML={{ __html: content }}
+        className={`prose max-w-none text-inherit [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_h1]:font-black [&_h2]:font-black [&_h2]:uppercase [&_h2]:text-center [&_h2]:my-3 [&_p]:my-1 ${className || ""}`}
+        dangerouslySetInnerHTML={{ __html: safeHtml }}
       />
     );
   }
@@ -484,8 +506,8 @@ export function SulfiteDocumentSheet({
                       </div>
                     </div>
 
-                    {/* 2. TÍTULO DO DOCUMENTO (APENAS NA PÁGINA 1 COM ESPAÇO ELEGANTE ANTES DO CONTEÚDO) */}
-                    {page.isFirstPage && (
+                    {/* 2. TÍTULO LEGADO (somente se não houver HTML com títulos no conteúdo) */}
+                    {page.isFirstPage && !/<(p|h[1-6]|div|ul|ol|li|span|br)[^>]*>/i.test(conteudo || "") && (
                       <div className="mb-8 shrink-0">
                         <h2
                           style={{
@@ -958,6 +980,7 @@ interface DocumentosManagerProps {
   allUsers?: any[];
   currentAdminName?: string;
   currentUserId?: string;
+  currentUserMatricula?: string;
   routeEditingDocId?: string | null;
   onEditorModeChange?: (isEditing: boolean, docId?: string | null) => void;
 }
@@ -966,9 +989,12 @@ export function DocumentosManager({
   allUsers = [],
   currentAdminName = "Administrador",
   currentUserId,
+  currentUserMatricula,
   routeEditingDocId,
   onEditorModeChange,
 }: DocumentosManagerProps) {
+  const effectiveMatricula = currentUserMatricula || currentUserId || "";
+
   // Pastas e Documentos
   const [folders, setFolders] = useState<DocFolder[]>(() => {
     try {
@@ -981,7 +1007,24 @@ export function DocumentosManager({
   const [documents, setDocuments] = useState<DocumentItem[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_DOCS);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.map((d: any) => {
+            const nome = d.nome_documento || d.titulo || "Novo Documento";
+            const html = sanitizeDocumentHtml(d.conteudo_html ?? d.conteudo ?? "<p><br></p>");
+            return {
+              ...d,
+              id: String(d.id),
+              pasta_id: cleanDbPastaId(d.pasta_id),
+              nome_documento: nome,
+              titulo: nome,
+              conteudo_html: html,
+              conteudo: html,
+            };
+          });
+        }
+      }
     } catch {}
     return [];
   });
@@ -1033,7 +1076,6 @@ export function DocumentosManager({
         const mappedFolders: DocFolder[] = dbFolders.map((f: any) => ({
           id: String(f.id),
           matricula_usuario: f.matricula_usuario ? String(f.matricula_usuario) : undefined,
-          id_usuario: f.id_usuario ? String(f.id_usuario) : undefined,
           nome: f.nome || f.nome_pasta || "Nova Pasta",
           nome_pasta: f.nome_pasta || f.nome || "Nova Pasta",
           criado_em: f.criado_em || new Date().toISOString(),
@@ -1053,31 +1095,39 @@ export function DocumentosManager({
       if (docsErr) {
         console.warn("Aviso ao carregar documentos do Supabase:", docsErr.message || docsErr);
       } else if (dbDocs && Array.isArray(dbDocs)) {
-        const mappedDocs: DocumentItem[] = dbDocs.map((d: any) => ({
-          id: String(d.id),
-          matricula_usuario: d.matricula_usuario ? String(d.matricula_usuario) : undefined,
-          id_usuario: d.id_usuario ? String(d.id_usuario) : undefined,
-          pasta_id: d.pasta_id !== null && d.pasta_id !== undefined ? String(d.pasta_id) : null,
-          titulo: d.titulo || "(Sem título)",
-          tamanho_titulo: d.tamanho_titulo || 18,
-          estilo_titulo: d.estilo_titulo === "normal" ? "normal" : "negrito",
-          alinhamento_titulo: d.alinhamento_titulo || "center",
-          conteudo: d.conteudo || "",
-          tamanho_conteudo: d.tamanho_conteudo || 16,
-          alinhamento_conteudo: d.alinhamento_conteudo || "justify",
-          estilo_conteudo: d.estilo_conteudo || "",
-          incluir_assinatura_programa_certo: d.incluir_assinatura_programa_certo !== undefined ? !!d.incluir_assinatura_programa_certo : true,
-          incluir_assinatura_cordenacao: d.incluir_assinatura_cordenacao !== undefined ? !!d.incluir_assinatura_cordenacao : true,
-          incluir_campo_assinatura_aluno: d.incluir_campo_assinatura_aluno !== undefined
-            ? !!d.incluir_campo_assinatura_aluno
-            : !!d.incluir_assinatura_aluno,
-          incluir_assinatura_aluno: d.incluir_assinatura_aluno !== undefined
-            ? !!d.incluir_assinatura_aluno
-            : !!d.incluir_campo_assinatura_aluno,
-          status: d.status || "emitido",
-          criado_em: d.criado_em || new Date().toISOString(),
-          atualizado_em: d.atualizado_em || new Date().toISOString(),
-        }));
+        const mappedDocs: DocumentItem[] = dbDocs.map((d: any) => {
+          const nome = d.nome_documento || d.titulo || "Novo Documento";
+          const html = sanitizeDocumentHtml(d.conteudo_html ?? d.conteudo ?? "<p><br></p>");
+          return {
+            id: String(d.id),
+            matricula_usuario: d.matricula_usuario ? String(d.matricula_usuario) : undefined,
+            pasta_id: cleanDbPastaId(d.pasta_id),
+            nome_documento: nome,
+            titulo: nome,
+            conteudo_html: html,
+            conteudo: html,
+            tamanho_titulo: d.tamanho_titulo || 20,
+            estilo_titulo: d.estilo_titulo === "normal" ? "normal" : "negrito",
+            alinhamento_titulo: d.alinhamento_titulo || "center",
+            tamanho_conteudo: d.tamanho_conteudo || 15,
+            alinhamento_conteudo: d.alinhamento_conteudo || "justify",
+            estilo_conteudo: d.estilo_conteudo || "",
+            incluir_assinatura_programa_certo: d.incluir_assinatura_programa_certo !== undefined ? !!d.incluir_assinatura_programa_certo : true,
+            incluir_assinatura_cordenacao: d.incluir_assinatura_cordenacao !== undefined ? !!d.incluir_assinatura_cordenacao : true,
+            incluir_campo_assinatura_aluno: d.incluir_campo_assinatura_aluno !== undefined
+              ? !!d.incluir_campo_assinatura_aluno
+              : !!d.incluir_assinatura_aluno,
+            incluir_assinatura_aluno: d.incluir_assinatura_aluno !== undefined
+              ? !!d.incluir_assinatura_aluno
+              : !!d.incluir_campo_assinatura_aluno,
+            paginas_assinatura_programa_certo: d.paginas_assinatura_programa_certo || "ultima",
+            paginas_assinatura_cordenacao: d.paginas_assinatura_cordenacao || "ultima",
+            paginas_assinatura_aluno: d.paginas_assinatura_aluno || "ultima",
+            status: d.status || "emitido",
+            criado_em: d.criado_em || new Date().toISOString(),
+            atualizado_em: d.atualizado_em || new Date().toISOString(),
+          };
+        });
         setDocuments(mappedDocs);
         try {
           localStorage.setItem(STORAGE_KEY_DOCS, JSON.stringify(mappedDocs));
@@ -1247,17 +1297,20 @@ export function DocumentosManager({
         }
         const { data, error } = await query.maybeSingle();
         if (isMounted && !error && data) {
+          const nome = data.nome_documento || data.titulo || "Novo Documento";
+          const html = sanitizeDocumentHtml(data.conteudo_html ?? data.conteudo ?? "<p><br></p>");
           const mappedDoc: DocumentItem = {
             id: String(data.id),
             matricula_usuario: data.matricula_usuario ? String(data.matricula_usuario) : undefined,
-            id_usuario: data.id_usuario ? String(data.id_usuario) : undefined,
-            pasta_id: data.pasta_id !== null && data.pasta_id !== undefined ? String(data.pasta_id) : null,
-            titulo: data.titulo || "Documento sem título",
-            tamanho_titulo: data.tamanho_titulo || 18,
+            pasta_id: cleanDbPastaId(data.pasta_id),
+            nome_documento: nome,
+            titulo: nome,
+            conteudo_html: html,
+            conteudo: html,
+            tamanho_titulo: data.tamanho_titulo || 20,
             estilo_titulo: data.estilo_titulo === "normal" ? "normal" : "negrito",
             alinhamento_titulo: data.alinhamento_titulo || "center",
-            conteudo: data.conteudo || "<p><br></p>",
-            tamanho_conteudo: data.tamanho_conteudo || 16,
+            tamanho_conteudo: data.tamanho_conteudo || 15,
             alinhamento_conteudo: data.alinhamento_conteudo || "justify",
             estilo_conteudo: data.estilo_conteudo || "",
             incluir_assinatura_programa_certo: data.incluir_assinatura_programa_certo !== undefined ? !!data.incluir_assinatura_programa_certo : true,
@@ -1268,6 +1321,9 @@ export function DocumentosManager({
             incluir_assinatura_aluno: data.incluir_assinatura_aluno !== undefined
               ? !!data.incluir_assinatura_aluno
               : !!data.incluir_campo_assinatura_aluno,
+            paginas_assinatura_programa_certo: data.paginas_assinatura_programa_certo || "ultima",
+            paginas_assinatura_cordenacao: data.paginas_assinatura_cordenacao || "ultima",
+            paginas_assinatura_aluno: data.paginas_assinatura_aluno || "ultima",
             status: data.status || "emitido",
             criado_em: data.criado_em || new Date().toISOString(),
             atualizado_em: data.atualizado_em || new Date().toISOString(),
@@ -1327,9 +1383,11 @@ export function DocumentosManager({
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
-        const matchTitle = (doc.titulo || "").toLowerCase().includes(q);
-        const matchContent = (doc.conteudo || "").toLowerCase().includes(q);
-        if (!matchTitle && !matchContent) return false;
+        const matchId = String(doc.id || "").toLowerCase().includes(q);
+        const matchMat = String(doc.matricula_usuario || "").toLowerCase().includes(q);
+        const matchTitle = (doc.nome_documento || doc.titulo || "").toLowerCase().includes(q);
+        const matchContent = stripHtmlToPlainText(doc.conteudo_html || doc.conteudo || "").toLowerCase().includes(q);
+        if (!matchId && !matchMat && !matchTitle && !matchContent) return false;
       }
       return true;
     });
@@ -1361,33 +1419,27 @@ export function DocumentosManager({
     return documents.filter((d) => isSameFolder(d.pasta_id, fId)).length;
   };
 
-  // Abrir tela de criação de documento diretamente no editor Google Docs e criar no banco de dados imediatamente
+  // Abrir tela de criação de documento diretamente no editor HTML e registrar na nova tabela geral.documentos
   const handleOpenCreateDoc = async () => {
     setIsLoading(true);
     const now = new Date().toISOString();
     const safePastaId = cleanDbPastaId(currentFolderId);
-    const dbPastaId = toDbPastaIdNumber(safePastaId);
 
     const initialPayload: any = {
-      titulo: "Novo Documento",
-      tamanho_titulo: "18",
-      estilo_titulo: "negrito",
-      alinhamento_titulo: "center",
-      pasta_id: dbPastaId,
-      conteudo: "<p><br></p>",
-      tamanho_conteudo: "16",
-      alinhamento_conteudo: "justify",
-      estilo_conteudo: "",
+      matricula_usuario: effectiveMatricula || null,
+      pasta_id: safePastaId,
+      nome_documento: "Novo Documento",
+      conteudo_html: "<p><br></p>",
       incluir_assinatura_programa_certo: true,
       incluir_assinatura_cordenacao: true,
       incluir_assinatura_aluno: false,
+      paginas_assinatura_programa_certo: "ultima",
+      paginas_assinatura_cordenacao: "ultima",
+      paginas_assinatura_aluno: "ultima",
       status: "emitido",
       criado_em: now,
       atualizado_em: now,
     };
-    if (currentUserId) {
-      initialPayload.matricula_usuario = currentUserId;
-    }
 
     let realDocId = `doc_${Date.now()}`;
 
@@ -1411,30 +1463,37 @@ export function DocumentosManager({
 
     const newDoc: DocumentItem = {
       id: realDocId,
-      id_usuario: currentUserId,
-      matricula_usuario: currentUserId,
+      matricula_usuario: effectiveMatricula || undefined,
       pasta_id: safePastaId,
+      nome_documento: "Novo Documento",
       titulo: "Novo Documento",
-      tamanho_titulo: 18,
+      conteudo_html: "<p><br></p>",
+      conteudo: "<p><br></p>",
+      tamanho_titulo: 20,
       estilo_titulo: "negrito",
       alinhamento_titulo: "center",
-      conteudo: "<p><br></p>",
-      tamanho_conteudo: 16,
+      tamanho_conteudo: 15,
       alinhamento_conteudo: "justify",
       estilo_conteudo: "",
       incluir_assinatura_programa_certo: true,
       incluir_assinatura_cordenacao: true,
       incluir_campo_assinatura_aluno: false,
       incluir_assinatura_aluno: false,
+      paginas_assinatura_programa_certo: "ultima",
+      paginas_assinatura_cordenacao: "ultima",
+      paginas_assinatura_aluno: "ultima",
       status: "emitido",
       criado_em: now,
       atualizado_em: now,
     };
 
-    setDocuments((prev) => [newDoc, ...prev.filter((d) => String(d.id) !== String(realDocId))]);
-    try {
-      localStorage.setItem(STORAGE_KEY_DOCS, JSON.stringify([newDoc, ...documents]));
-    } catch {}
+    setDocuments((prev) => {
+      const next = [newDoc, ...prev.filter((d) => String(d.id) !== String(realDocId))];
+      try {
+        localStorage.setItem(STORAGE_KEY_DOCS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
 
     setEditingDocId(realDocId);
     setViewMode("google_docs_editor");
@@ -1471,7 +1530,7 @@ export function DocumentosManager({
         const folderPayload: any = {
           id: newFolderId,
           nome: nomeLimpo,
-          matricula_usuario: currentUserId || null,
+          matricula_usuario: effectiveMatricula || null,
           criado_em: now,
         };
 
@@ -1490,7 +1549,7 @@ export function DocumentosManager({
 
       const newFolder: DocFolder = {
         id: newFolderId,
-        id_usuario: currentUserId,
+        matricula_usuario: effectiveMatricula || undefined,
         nome: nomeLimpo,
         criado_em: now,
       };
@@ -1513,7 +1572,7 @@ export function DocumentosManager({
     }
   };
 
-  // Salvar Documento no Supabase + Local
+  // Salvar Documento no Supabase + Local (nova tabela geral.documentos)
   const handleSaveDocument = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!docTitulo.trim()) return;
@@ -1522,23 +1581,17 @@ export function DocumentosManager({
     const now = new Date().toISOString();
 
     const safePastaId = cleanDbPastaId(docPastaId);
-    const dbPastaId = toDbPastaIdNumber(safePastaId);
+    const cleanName = docTitulo.trim();
+    const cleanHtml = sanitizeDocumentHtml(docConteudo.trim());
     let finalDocId = editingDocId;
 
     try {
       if (editingDocId) {
-        // Atualizar no Supabase
         if (supabaseGeral && isSupabaseConfigured) {
           const updatePayload: any = {
-            titulo: docTitulo.trim(),
-            tamanho_titulo: String(docTamanhoTitulo),
-            estilo_titulo: docEstiloTitulo,
-            alinhamento_titulo: docAlinhamentoTitulo,
-            pasta_id: dbPastaId,
-            conteudo: docConteudo.trim(),
-            tamanho_conteudo: String(docTamanhoConteudo),
-            alinhamento_conteudo: docAlinhamentoConteudo,
-            estilo_conteudo: docEstiloConteudo.trim(),
+            nome_documento: cleanName,
+            pasta_id: safePastaId,
+            conteudo_html: cleanHtml,
             incluir_assinatura_programa_certo: incluirAssinaturaProgramaCerto,
             incluir_assinatura_cordenacao: incluirAssinaturaCordenacao,
             incluir_assinatura_aluno: incluirCampoAssinaturaAluno,
@@ -1561,7 +1614,7 @@ export function DocumentosManager({
           }
 
           if (!updateOk) {
-            if (currentUserId) updatePayload.matricula_usuario = currentUserId;
+            if (effectiveMatricula) updatePayload.matricula_usuario = effectiveMatricula;
             updatePayload.status = "emitido";
             const { data: inserted, error: insertErr } = await supabaseGeral
               .from("documentos")
@@ -1582,18 +1635,21 @@ export function DocumentosManager({
             ? {
                 ...d,
                 id: finalDocId || d.id,
-                titulo: docTitulo.trim(),
+                nome_documento: cleanName,
+                titulo: cleanName,
                 tamanho_titulo: docTamanhoTitulo,
                 estilo_titulo: docEstiloTitulo,
                 alinhamento_titulo: docAlinhamentoTitulo,
                 pasta_id: safePastaId,
-                conteudo: docConteudo.trim(),
+                conteudo_html: cleanHtml,
+                conteudo: cleanHtml,
                 tamanho_conteudo: docTamanhoConteudo,
                 alinhamento_conteudo: docAlinhamentoConteudo,
                 estilo_conteudo: docEstiloConteudo.trim(),
                 incluir_assinatura_programa_certo: incluirAssinaturaProgramaCerto,
                 incluir_assinatura_cordenacao: incluirAssinaturaCordenacao,
                 incluir_campo_assinatura_aluno: incluirCampoAssinaturaAluno,
+                incluir_assinatura_aluno: incluirCampoAssinaturaAluno,
                 atualizado_em: now,
               }
             : d
@@ -1603,28 +1659,24 @@ export function DocumentosManager({
           localStorage.setItem(STORAGE_KEY_DOCS, JSON.stringify(updated));
         } catch {}
       } else {
-        // Inserir no Supabase
         let newDocId = `doc_${Date.now()}`;
-        
+
         if (supabaseGeral && isSupabaseConfigured) {
           const payloadDoc: any = {
-            titulo: docTitulo.trim(),
-            tamanho_titulo: String(docTamanhoTitulo),
-            estilo_titulo: docEstiloTitulo,
-            alinhamento_titulo: docAlinhamentoTitulo,
-            pasta_id: dbPastaId,
-            conteudo: docConteudo.trim(),
-            tamanho_conteudo: String(docTamanhoConteudo),
-            alinhamento_conteudo: docAlinhamentoConteudo,
-            estilo_conteudo: docEstiloConteudo.trim(),
+            matricula_usuario: effectiveMatricula || null,
+            pasta_id: safePastaId,
+            nome_documento: cleanName,
+            conteudo_html: cleanHtml,
             incluir_assinatura_programa_certo: incluirAssinaturaProgramaCerto,
             incluir_assinatura_cordenacao: incluirAssinaturaCordenacao,
             incluir_assinatura_aluno: incluirCampoAssinaturaAluno,
+            paginas_assinatura_programa_certo: "ultima",
+            paginas_assinatura_cordenacao: "ultima",
+            paginas_assinatura_aluno: "ultima",
             status: "emitido",
+            criado_em: now,
+            atualizado_em: now,
           };
-          if (currentUserId) {
-            payloadDoc.matricula_usuario = currentUserId;
-          }
 
           const { data: inserted, error: insertErr } = await supabaseGeral
             .from("documentos")
@@ -1641,19 +1693,22 @@ export function DocumentosManager({
 
         const newDoc: DocumentItem = {
           id: newDocId,
-          id_usuario: currentUserId,
-          titulo: docTitulo.trim(),
+          matricula_usuario: effectiveMatricula || undefined,
+          pasta_id: safePastaId,
+          nome_documento: cleanName,
+          titulo: cleanName,
+          conteudo_html: cleanHtml,
+          conteudo: cleanHtml,
           tamanho_titulo: docTamanhoTitulo,
           estilo_titulo: docEstiloTitulo,
           alinhamento_titulo: docAlinhamentoTitulo,
-          pasta_id: docPastaId,
-          conteudo: docConteudo.trim(),
           tamanho_conteudo: docTamanhoConteudo,
           alinhamento_conteudo: docAlinhamentoConteudo,
           estilo_conteudo: docEstiloConteudo.trim(),
           incluir_assinatura_programa_certo: incluirAssinaturaProgramaCerto,
           incluir_assinatura_cordenacao: incluirAssinaturaCordenacao,
           incluir_campo_assinatura_aluno: incluirCampoAssinaturaAluno,
+          incluir_assinatura_aluno: incluirCampoAssinaturaAluno,
           status: "emitido",
           criado_em: now,
           atualizado_em: now,
@@ -1691,7 +1746,7 @@ export function DocumentosManager({
         const folderPayload: any = {
           id: newFolderId,
           nome: newFolderName.trim(),
-          matricula_usuario: currentUserId || null,
+          matricula_usuario: effectiveMatricula || null,
           criado_em: now,
         };
 
@@ -1710,7 +1765,7 @@ export function DocumentosManager({
 
       const newFolder: DocFolder = {
         id: newFolderId,
-        id_usuario: currentUserId,
+        matricula_usuario: effectiveMatricula || undefined,
         nome: newFolderName.trim(),
         criado_em: now,
       };
@@ -1733,56 +1788,59 @@ export function DocumentosManager({
     }
   };
 
-  // Abrir documento para visualizar/editar na tela
+  // Abrir documento para visualizar na tela
   const handleOpenDocView = (doc: DocumentItem) => {
+    const docName = doc.nome_documento || doc.titulo || "Novo Documento";
+    const docHtml = doc.conteudo_html ?? doc.conteudo ?? "<p><br></p>";
+
     setEditingDocId(doc.id);
-    setDocTitulo(doc.titulo);
+    setDocTitulo(docName);
     setDocPastaId(doc.pasta_id);
 
     const docFolder = folders.find((f) => isSameFolder(f.id, doc.pasta_id));
     setFolderInputText(docFolder ? docFolder.nome : "");
     setIsFolderDropdownOpen(false);
 
-    setDocConteudo(doc.conteudo);
-    setDocTamanhoTitulo(parseFontSize(doc.tamanho_titulo, 18));
+    setDocConteudo(docHtml);
+    setDocTamanhoTitulo(parseFontSize(doc.tamanho_titulo, 20));
     setDocEstiloTitulo(doc.estilo_titulo === "normal" ? "normal" : "negrito");
     setDocAlinhamentoTitulo(doc.alinhamento_titulo || "center");
-    setDocTamanhoConteudo(parseFontSize(doc.tamanho_conteudo, 16));
+    setDocTamanhoConteudo(parseFontSize(doc.tamanho_conteudo, 15));
     setDocAlinhamentoConteudo(doc.alinhamento_conteudo || "justify");
     setDocEstiloConteudo(doc.estilo_conteudo || "");
     setIncluirAssinaturaProgramaCerto(!!doc.incluir_assinatura_programa_certo);
     setIncluirAssinaturaCordenacao(!!doc.incluir_assinatura_cordenacao);
-    setIncluirCampoAssinaturaAluno(!!doc.incluir_campo_assinatura_aluno);
+    setIncluirCampoAssinaturaAluno(!!(doc.incluir_campo_assinatura_aluno || doc.incluir_assinatura_aluno));
     setViewDocTab("sheet");
     setViewMode("view_doc");
     scrollToTop();
   };
 
-  // Salvar documento vindo do GoogleDocsDocumentEditor
-  const handleSaveGoogleDocsDoc = async (updatedDoc: DocumentItem) => {
-    setIsSaving(true);
+  // Salvar documento vindo do GoogleDocsDocumentEditor na nova tabela geral.documentos
+  const handleSaveGoogleDocsDoc = async (updatedDoc: DocumentItem, silent: boolean = false) => {
+    if (!silent) setIsSaving(true);
     const now = new Date().toISOString();
     const safePastaId = cleanDbPastaId(updatedDoc.pasta_id);
-    const dbPastaId = toDbPastaIdNumber(safePastaId);
+    const cleanName = (updatedDoc.nome_documento || updatedDoc.titulo || "Novo Documento").trim() || "Novo Documento";
+    const cleanHtml = sanitizeDocumentHtml(updatedDoc.conteudo_html ?? updatedDoc.conteudo ?? "<p><br></p>");
+    const alunoSign =
+      updatedDoc.incluir_assinatura_aluno !== undefined
+        ? updatedDoc.incluir_assinatura_aluno
+        : updatedDoc.incluir_campo_assinatura_aluno;
     let finalDocId = updatedDoc.id;
 
     try {
       if (supabaseGeral && isSupabaseConfigured) {
         const payload: any = {
-          titulo: updatedDoc.titulo,
-          tamanho_titulo: String(updatedDoc.tamanho_titulo || 18),
-          estilo_titulo: updatedDoc.estilo_titulo,
-          alinhamento_titulo: updatedDoc.alinhamento_titulo,
-          pasta_id: dbPastaId,
-          conteudo: updatedDoc.conteudo, // Preserva exatamente todos os enters e quebras
-          tamanho_conteudo: String(updatedDoc.tamanho_conteudo || 16),
-          alinhamento_conteudo: updatedDoc.alinhamento_conteudo,
-          estilo_conteudo: updatedDoc.estilo_conteudo,
+          pasta_id: safePastaId,
+          nome_documento: cleanName,
+          conteudo_html: cleanHtml,
           incluir_assinatura_programa_certo: updatedDoc.incluir_assinatura_programa_certo,
           incluir_assinatura_cordenacao: updatedDoc.incluir_assinatura_cordenacao,
-          incluir_assinatura_aluno: updatedDoc.incluir_assinatura_aluno !== undefined
-            ? updatedDoc.incluir_assinatura_aluno
-            : updatedDoc.incluir_campo_assinatura_aluno,
+          incluir_assinatura_aluno: alunoSign,
+          paginas_assinatura_programa_certo: updatedDoc.paginas_assinatura_programa_certo || "ultima",
+          paginas_assinatura_cordenacao: updatedDoc.paginas_assinatura_cordenacao || "ultima",
+          paginas_assinatura_aluno: updatedDoc.paginas_assinatura_aluno || "ultima",
           atualizado_em: now,
         };
 
@@ -1804,7 +1862,7 @@ export function DocumentosManager({
         }
 
         if (!updateOk) {
-          if (currentUserId) payload.matricula_usuario = currentUserId;
+          payload.matricula_usuario = updatedDoc.matricula_usuario || effectiveMatricula || null;
           payload.status = updatedDoc.status || "emitido";
           const { data: inserted, error: insertErr } = await supabaseGeral
             .from("documentos")
@@ -1814,6 +1872,8 @@ export function DocumentosManager({
 
           if (inserted?.id) {
             finalDocId = String(inserted.id);
+            setEditingDocId(finalDocId);
+            onEditorModeChange?.(true, finalDocId);
             try {
               if (typeof window !== "undefined") {
                 window.history.pushState(null, "", `/documentos/editar/editar-documento/${finalDocId}`);
@@ -1825,25 +1885,49 @@ export function DocumentosManager({
         }
       }
 
-      const nextDocs = documents.map((d) =>
-        String(d.id) === String(updatedDoc.id)
-          ? { ...updatedDoc, id: finalDocId, pasta_id: safePastaId, atualizado_em: now }
-          : d
-      );
-      setDocuments(nextDocs);
-      try {
-        localStorage.setItem(STORAGE_KEY_DOCS, JSON.stringify(nextDocs));
-      } catch {}
-      setSyncFeedback("Documento salvo e sincronizado com o banco de dados!");
-      setTimeout(() => setSyncFeedback(null), 3000);
+      const savedRecord: DocumentItem = {
+        ...updatedDoc,
+        id: finalDocId,
+        matricula_usuario: updatedDoc.matricula_usuario || effectiveMatricula || undefined,
+        pasta_id: safePastaId,
+        nome_documento: cleanName,
+        titulo: cleanName,
+        conteudo_html: cleanHtml,
+        conteudo: cleanHtml,
+        incluir_campo_assinatura_aluno: alunoSign,
+        incluir_assinatura_aluno: alunoSign,
+        atualizado_em: now,
+      };
+
+      setDocuments((prev) => {
+        const exists = prev.some(
+          (d) => String(d.id) === String(updatedDoc.id) || String(d.id) === String(finalDocId)
+        );
+        const nextDocs = exists
+          ? prev.map((d) =>
+              String(d.id) === String(updatedDoc.id) || String(d.id) === String(finalDocId)
+                ? savedRecord
+                : d
+            )
+          : [savedRecord, ...prev];
+        try {
+          localStorage.setItem(STORAGE_KEY_DOCS, JSON.stringify(nextDocs));
+        } catch {}
+        return nextDocs;
+      });
+
+      if (!silent) {
+        setSyncFeedback("Documento salvo e sincronizado com o banco de dados!");
+        setTimeout(() => setSyncFeedback(null), 3000);
+      }
     } catch (err) {
       console.error("Erro ao salvar documento:", err);
     } finally {
-      setIsSaving(false);
+      if (!silent) setIsSaving(false);
     }
   };
 
-  // Abrir documento diretamente em modo de edição Google Docs (/documentos/editar/editar-documento/:id)
+  // Abrir documento diretamente em modo de edição HTML (/documentos/editar/editar-documento/:id)
   const handleEditDoc = (doc: DocumentItem) => {
     const editUrl = `/documentos/editar/editar-documento/${doc.id}`;
     setEditingDocId(doc.id);
@@ -1865,24 +1949,31 @@ export function DocumentosManager({
 
     for (const d of toDuplicate) {
       let duplicateId = `doc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      const baseName = d.nome_documento || d.titulo || "Documento";
+      const copyName = `${baseName} (Cópia)`;
+      const copyHtml = sanitizeDocumentHtml(d.conteudo_html ?? d.conteudo ?? "<p><br></p>");
+      const safePastaId = cleanDbPastaId(d.pasta_id);
+      const alunoSign =
+        (d as any).incluir_assinatura_aluno !== undefined
+          ? (d as any).incluir_assinatura_aluno
+          : d.incluir_campo_assinatura_aluno;
 
       if (supabaseGeral && isSupabaseConfigured) {
         const payload: any = {
-          titulo: `${d.titulo} (Cópia)`,
-          tamanho_titulo: String(d.tamanho_titulo || 18),
-          estilo_titulo: d.estilo_titulo || "negrito",
-          alinhamento_titulo: d.alinhamento_titulo || "center",
-          pasta_id: toDbPastaIdNumber(d.pasta_id),
-          conteudo: d.conteudo,
-          tamanho_conteudo: String(d.tamanho_conteudo || 16),
-          alinhamento_conteudo: d.alinhamento_conteudo || "justify",
-          estilo_conteudo: d.estilo_conteudo || "",
+          matricula_usuario: d.matricula_usuario || effectiveMatricula || null,
+          pasta_id: safePastaId,
+          nome_documento: copyName,
+          conteudo_html: copyHtml,
           incluir_assinatura_programa_certo: d.incluir_assinatura_programa_certo,
           incluir_assinatura_cordenacao: d.incluir_assinatura_cordenacao,
-          incluir_assinatura_aluno: (d as any).incluir_assinatura_aluno !== undefined ? (d as any).incluir_assinatura_aluno : d.incluir_campo_assinatura_aluno,
-          status: d.status,
+          incluir_assinatura_aluno: alunoSign,
+          paginas_assinatura_programa_certo: d.paginas_assinatura_programa_certo || "ultima",
+          paginas_assinatura_cordenacao: d.paginas_assinatura_cordenacao || "ultima",
+          paginas_assinatura_aluno: d.paginas_assinatura_aluno || "ultima",
+          status: d.status || "emitido",
+          criado_em: now,
+          atualizado_em: now,
         };
-        if (currentUserId) payload.matricula_usuario = currentUserId;
 
         const { data: inserted } = await supabaseGeral
           .from("documentos")
@@ -1896,7 +1987,10 @@ export function DocumentosManager({
       const copyDoc: DocumentItem = {
         ...d,
         id: duplicateId,
-        titulo: `${d.titulo} (Cópia)`,
+        nome_documento: copyName,
+        titulo: copyName,
+        conteudo_html: copyHtml,
+        conteudo: copyHtml,
         criado_em: now,
         atualizado_em: now,
       };
@@ -1919,19 +2013,19 @@ export function DocumentosManager({
   const handleMoveSelected = async () => {
     if (selectedDocIds.length === 0) return;
     const now = new Date().toISOString();
-    const dbTargetPasta = toDbPastaIdNumber(targetMoveFolder);
-    const numericIds = selectedDocIds.map(Number).filter(n => !isNaN(n) && n > 0);
+    const safeTargetPasta = cleanDbPastaId(targetMoveFolder);
+    const numericIds = selectedDocIds.map(Number).filter((n) => !isNaN(n) && n > 0);
 
     if (supabaseGeral && isSupabaseConfigured && numericIds.length > 0) {
       await supabaseGeral
         .from("documentos")
-        .update({ pasta_id: dbTargetPasta, atualizado_em: now })
+        .update({ pasta_id: safeTargetPasta, atualizado_em: now })
         .in("id", numericIds);
     }
 
     const updated = documents.map((d) => {
       if (selectedDocIds.includes(d.id)) {
-        return { ...d, pasta_id: targetMoveFolder, atualizado_em: now };
+        return { ...d, pasta_id: safeTargetPasta, atualizado_em: now };
       }
       return d;
     });
@@ -1969,7 +2063,7 @@ export function DocumentosManager({
         scrollToTop();
       }
     } else if (deleteConfirmation.type === "multiple") {
-      const numericIds = selectedDocIds.map(Number).filter(n => !isNaN(n) && n > 0);
+      const numericIds = selectedDocIds.map(Number).filter((n) => !isNaN(n) && n > 0);
       if (supabaseGeral && isSupabaseConfigured && numericIds.length > 0) {
         await supabaseGeral.from("documentos").delete().in("id", numericIds);
       }
@@ -1983,13 +2077,9 @@ export function DocumentosManager({
       setSelectedDocIds([]);
     } else if (deleteConfirmation.type === "folder" && deleteConfirmation.targetId) {
       const fId = deleteConfirmation.targetId;
-      const dbPastaNum = toDbPastaIdNumber(fId);
 
       if (supabaseGeral && isSupabaseConfigured) {
-        // Ao excluir pasta, documentos com essa pasta_id ficam pasta_id: null
-        if (dbPastaNum !== null) {
-          await supabaseGeral.from("documentos").update({ pasta_id: null }).eq("pasta_id", dbPastaNum);
-        }
+        await supabaseGeral.from("documentos").update({ pasta_id: null }).eq("pasta_id", fId);
         await supabaseGeral.from("pastas").delete().eq("id", fId);
       }
 
@@ -2029,7 +2119,7 @@ export function DocumentosManager({
     }
   };
 
-  // Impressão oficial do documento - Abre direto o painel de impressão, sem abrir nova guia nem página about:blank
+  // Impressão oficial do documento
   const handlePrintDoc = (doc: DocumentItem) => {
     printDocumentInBrowser(doc);
   };
@@ -2037,7 +2127,7 @@ export function DocumentosManager({
   // Renomear documento diretamente
   const handleOpenRenameModal = (doc: DocumentItem) => {
     setRenameModalDoc(doc);
-    setRenameNewTitle(doc.titulo || "");
+    setRenameNewTitle(doc.nome_documento || doc.titulo || "");
   };
 
   const handleConfirmRenameDoc = async (e: React.FormEvent) => {
@@ -2045,19 +2135,28 @@ export function DocumentosManager({
     if (!renameModalDoc || !renameNewTitle.trim()) return;
     setIsRenaming(true);
     const updatedTitle = renameNewTitle.trim();
+    const now = new Date().toISOString();
     try {
       const numDocId = Number(renameModalDoc.id);
       if (supabaseGeral && isSupabaseConfigured && !isNaN(numDocId) && numDocId > 0) {
         const { error } = await supabaseGeral
           .from("documentos")
-          .update({ titulo: updatedTitle, atualizado_em: new Date().toISOString() })
+          .update({ nome_documento: updatedTitle, atualizado_em: now })
           .eq("id", numDocId);
         if (error) throw error;
       }
 
-      setDocuments((prev) =>
-        prev.map((d) => (d.id === renameModalDoc.id ? { ...d, titulo: updatedTitle } : d))
-      );
+      setDocuments((prev) => {
+        const next = prev.map((d) =>
+          d.id === renameModalDoc.id
+            ? { ...d, nome_documento: updatedTitle, titulo: updatedTitle, atualizado_em: now }
+            : d
+        );
+        try {
+          localStorage.setItem(STORAGE_KEY_DOCS, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
       setSyncFeedback(`Documento renomeado para "${updatedTitle}" com sucesso!`);
       setTimeout(() => setSyncFeedback(null), 3500);
       setRenameModalDoc(null);
@@ -2528,7 +2627,11 @@ export function DocumentosManager({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setViewDocTab("edit")}
+                    onClick={() => {
+                      const docObj = documents.find((d) => d.id === editingDocId);
+                      if (docObj) handleEditDoc(docObj);
+                      else setViewDocTab("edit");
+                    }}
                     className="px-3.5 py-1.5 bg-white border border-zinc-200 text-zinc-700 hover:text-[#0b439c] hover:border-blue-300 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs"
                   >
                     <PenTool className="w-3.5 h-3.5" />
@@ -3031,43 +3134,58 @@ export function DocumentosManager({
 
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <h4 className="font-bold text-sm text-zinc-900 hover:text-[#0b439c] transition-colors truncate">
-                              {doc.titulo}
+                            <span className="text-[11px] font-mono font-bold text-slate-500 tabular-nums shrink-0">
+                              #{doc.id}
+                            </span>
+                            <h4 className="font-bold text-sm text-slate-900 hover:text-[#0b439c] transition-colors truncate">
+                              {doc.nome_documento || doc.titulo}
                             </h4>
+                            {doc.matricula_usuario && (
+                              <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                                • Mat. {doc.matricula_usuario}
+                              </span>
+                            )}
                             {parentFolder && (
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-100/70 text-blue-800 border border-blue-200 flex items-center gap-1">
-                                <Folder className="w-2.5 h-2.5" />
-                                {parentFolder.nome}
-                              </span>
-                            )}
-                            {doc.incluir_assinatura_programa_certo && (
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100/70 text-emerald-800 border border-emerald-200 flex items-center gap-1">
-                                <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
-                                Assinatura Programa Certo
-                              </span>
-                            )}
-                            {doc.incluir_assinatura_cordenacao && (
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-100/70 text-blue-800 border border-blue-200 flex items-center gap-1">
-                                <CheckCircle2 className="w-2.5 h-2.5 text-blue-600" />
-                                Assinatura Coordenação
-                              </span>
-                            )}
-                            {doc.incluir_campo_assinatura_aluno && (
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100/70 text-amber-800 border border-amber-200 flex items-center gap-1">
-                                <PenTool className="w-2.5 h-2.5 text-amber-600" />
-                                Assinatura Aluno
+                              <span className="text-[11px] font-bold text-[#0b439c] flex items-center gap-1">
+                                • <Folder className="w-3 h-3" /> {parentFolder.nome}
                               </span>
                             )}
                           </div>
 
-                          <div className="flex items-center gap-3 text-xs text-zinc-400 mt-1 flex-wrap">
-                            <span>
+                          <div className="flex items-center gap-2.5 text-xs text-slate-500 mt-1 flex-wrap">
+                            <span className="tabular-nums">
                               Criado em {new Date(doc.criado_em).toLocaleDateString("pt-BR")}
                             </span>
-                            <span>•</span>
-                            <span className="truncate max-w-md">
-                              {doc.conteudo.substring(0, 80)}...
-                            </span>
+                            {(doc.incluir_assinatura_programa_certo ||
+                              doc.incluir_assinatura_cordenacao ||
+                              doc.incluir_campo_assinatura_aluno ||
+                              doc.incluir_assinatura_aluno) && (
+                              <>
+                                <span>•</span>
+                                <span className="text-[11px] font-semibold text-emerald-700 flex items-center gap-1">
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                  {[
+                                    doc.incluir_assinatura_programa_certo ? "Programa Certo" : null,
+                                    doc.incluir_assinatura_cordenacao ? "Coordenação" : null,
+                                    doc.incluir_campo_assinatura_aluno || doc.incluir_assinatura_aluno ? "Aluno" : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(", ")}
+                                </span>
+                              </>
+                            )}
+                            {(() => {
+                              const snippet = stripHtmlToPlainText(doc.conteudo_html || doc.conteudo || "");
+                              if (!snippet) return null;
+                              return (
+                                <>
+                                  <span>•</span>
+                                  <span className="truncate max-w-md text-slate-400">
+                                    {snippet.length > 85 ? `${snippet.substring(0, 85)}...` : snippet}
+                                  </span>
+                                </>
+                              );
+                            })()}
                           </div>
                         </div>
                       </div>

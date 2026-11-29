@@ -67,7 +67,11 @@ import {
   Tag,
   Printer,
   Download,
-  Bell
+  Bell,
+  Laptop,
+  CreditCard,
+  Loader2,
+  Unlock
 } from "lucide-react";
 import { ProjectsView } from "./components/ProjectsView";
 import { TicketDetailView } from "./components/TicketDetailView";
@@ -76,6 +80,13 @@ import { TermsOfUseView } from "./components/TermsOfUseView";
 import { DocumentosManager } from "./components/DocumentosManager";
 import { OcorrenciasManager } from "./components/OcorrenciasManager";
 import { NotificacoesManager } from "./components/NotificacoesManager";
+import { DispositivosManager } from "./components/DispositivosManager";
+import { AssinaturasManager } from "./components/AssinaturasManager";
+import {
+  DispositivoRecord,
+  fetchClientInfo,
+  matchDeviceRecord
+} from "./lib/deviceDetection";
 import { TERMS_PLAIN_TEXT_FOR_CLIPBOARD } from "./data/termsOfUse";
 import {
   generateTicketPdf,
@@ -95,7 +106,7 @@ import { Course, CourseModule, Lesson, StudentStats, ChatMessage, QuizQuestion, 
 import { parseMarkdown, slugifyCourse, slugifyLesson, slugify } from "./utils";
 import { supabase, supabaseGeral, supabaseEstudio, supabaseAssinaturas, isSupabaseConfigured } from "./lib/supabase";
 import { supabaseAtendimento, supabaseAtendimentoGeral, isSupabaseAtendimentoConfigured } from "./lib/supabaseAtendimento";
-import { scramblePassword, descramblePassword, passwordsMatch } from "./lib/passwordCipher";
+import { scramblePassword, descramblePassword, passwordsMatch, isLatestScrambleFormat } from "./lib/passwordCipher";
 import { User as SupabaseUser } from "@supabase/supabase-js";
 import { scrollToTop as scrollHelperScrollToTop } from "./lib/scrollHelper";
 import { LOGO_PROGRAMA_CERTO_BASE64 } from "./lib/logoBase64";
@@ -166,7 +177,7 @@ function getInitialRouteInfo() {
   let authMode: "login" | "forgot" = "login";
 
 
-  let activeTab: "dashboard" | "usuarios" | "atendimento" | "documentos" | "ocorrencias" | "notificacoes" | "perfil" | "termos" | "projects" | "cursos_gestao" | "lesson-view" = "dashboard";
+  let activeTab: "dashboard" | "usuarios" | "atendimento" | "documentos" | "ocorrencias" | "notificacoes" | "dispositivos" | "assinaturas" | "perfil" | "termos" | "projects" | "cursos_gestao" | "lesson-view" = "dashboard";
   let courseSlug = "";
   let lessonSlug = "";
   let isViewingCourseInfo = false;
@@ -183,6 +194,10 @@ function getInitialRouteInfo() {
       activeTab = "perfil";
     } else if (first === "termos" || first === "termo" || first === "termos-de-uso" || first === "termo-de-uso" || first === "terms" || first === "privacidade") {
       activeTab = "termos";
+    } else if (first === "dispositivos" || first === "dispositivo" || first === "devices") {
+      activeTab = "dispositivos";
+    } else if (first === "assinatura" || first === "assinaturas" || first === "planos" || first === "pagamentos") {
+      activeTab = "assinaturas";
     } else if (first === "documentos" || first === "documento" || first === "docs") {
       activeTab = "documentos";
       if (segments.length >= 2 && segments[1].startsWith("editar-documento-")) {
@@ -285,12 +300,39 @@ export default function App() {
 
   const initialRoute = getInitialRouteInfo();
 
-  // Navigation: 'dashboard' | 'usuarios' | 'atendimento' | 'documentos' | 'ocorrencias' | 'notificacoes' | 'perfil' | 'termos' (restrita aos painéis administrativos)
-  const [activeTab, setActiveTab] = useState<"dashboard" | "usuarios" | "atendimento" | "documentos" | "ocorrencias" | "notificacoes" | "perfil" | "termos" | "trilhas" | "courses" | "projects" | "lesson-view" | "cursos_gestao">(initialRoute.activeTab);
+  // Navigation: 'dashboard' | 'usuarios' | 'atendimento' | 'documentos' | 'ocorrencias' | 'notificacoes' | 'dispositivos' | 'assinaturas' | 'perfil' | 'termos' (restrita aos painéis administrativos)
+  const [activeTab, setActiveTab] = useState<"dashboard" | "usuarios" | "atendimento" | "documentos" | "ocorrencias" | "notificacoes" | "dispositivos" | "assinaturas" | "perfil" | "termos" | "trilhas" | "courses" | "projects" | "lesson-view" | "cursos_gestao">(initialRoute.activeTab);
   const [routeEditingDocId, setRouteEditingDocId] = useState<string | null>(initialRoute.initialEditingDocId || null);
   const [isEditingDocument, setIsEditingDocument] = useState<boolean>(Boolean(initialRoute.initialEditingDocId));
   const [autoOpenEditorInProjects, setAutoOpenEditorInProjects] = useState<boolean>(false);
   const [targetMatriculaForNotif, setTargetMatriculaForNotif] = useState<string>("");
+
+  // Controle de Dispositivos (geral.dispositivos)
+  const [currentDeviceRecord, setCurrentDeviceRecord] = useState<DispositivoRecord | null>(null);
+  const deviceCheckedSessionRef = useRef<string | null>(null);
+  const [pendingDeviceModal, setPendingDeviceModal] = useState<{
+    open: boolean;
+    device: DispositivoRecord;
+    email: string;
+    matricula: string;
+    token: string;
+    code: string;
+    sending: boolean;
+    verifying: boolean;
+    error: string | null;
+    sent: boolean;
+  } | null>(null);
+  const [blockedDeviceLock, setBlockedDeviceLock] = useState<{
+    device: DispositivoRecord;
+    email: string;
+    matricula: string;
+    step: "locked" | "verify";
+    token: string;
+    code: string;
+    sending: boolean;
+    verifying: boolean;
+    error: string | null;
+  } | null>(null);
 
   // User Role/Account Type State (Exclusive administrator management panel)
   const [accountType, setAccountType] = useState<"estudante" | "instrutor" | "administrador">("administrador");
@@ -1443,6 +1485,8 @@ export default function App() {
     }
     if (activeTab === "ocorrencias") return "/ocorrencias";
     if (activeTab === "notificacoes") return "/notificacoes";
+    if (activeTab === "dispositivos") return "/dispositivos";
+    if (activeTab === "assinaturas") return "/assinatura";
     if (activeTab === "usuarios") {
       if (editingUser) {
         const mat = extractMatricula(editingUser.matricula || editingUser.id || "", allUsers);
@@ -1520,6 +1564,8 @@ export default function App() {
         else if (targetPath === "/termos-de-uso") document.title = "Termo de Uso e Privacidade | Gestão Cursos Programa Certo";
         else if (targetPath === "/atendimento") document.title = "Central de Atendimento | Gestão Cursos Programa Certo";
         else if (targetPath === "/documentos") document.title = "Documentos | Gestão Cursos Programa Certo";
+        else if (targetPath === "/dispositivos") document.title = "Dispositivos | Gestão Cursos Programa Certo";
+        else if (targetPath === "/assinatura") document.title = "Assinaturas | Gestão Cursos Programa Certo";
         else if (targetPath === "/trilhas" || targetPath === "/meus-estudos") document.title = "Meus Estudos | Gestão Cursos Programa Certo";
         else if (targetPath === "/cursos" || targetPath === "/gestão de cursos" || targetPath === "/gestao-cursos" || targetPath === "/gestao-estudos" || targetPath === "/gestao-de-estudos") document.title = "Gestão de Estudos | Gestão Cursos Programa Certo";
         else if (targetPath === "/meus-projetos") document.title = "Meus Projetos | Gestão Cursos Programa Certo";
@@ -1636,6 +1682,14 @@ export default function App() {
     }
     if (clean === "notificacoes" || clean === "notificacao" || clean.startsWith("notificacoes-") || clean.startsWith("notificacao-") || clean.startsWith("notificacoes/") || clean === "comunicados" || clean === "avisos") {
       setActiveTab("notificacoes");
+      return;
+    }
+    if (clean === "dispositivos" || clean === "dispositivo" || clean === "devices") {
+      setActiveTab("dispositivos");
+      return;
+    }
+    if (clean === "assinatura" || clean === "assinaturas" || clean === "planos" || clean === "pagamentos") {
+      setActiveTab("assinaturas");
       return;
     }
 
@@ -2068,7 +2122,8 @@ export default function App() {
     isTermsModalOpen ||
     isDeleteAccountModalOpen ||
     isProfileSecurityModalOpen ||
-    isAppealModalOpen
+    isAppealModalOpen ||
+    Boolean(pendingDeviceModal?.open)
   );
 
   useEffect(() => {
@@ -2083,10 +2138,228 @@ export default function App() {
     };
   }, [isAnyModalOpen]);
 
+  const sendDeviceVerificationCode = async (
+    device: DispositivoRecord,
+    email: string,
+    mode: "pending" | "blocked"
+  ) => {
+    const cleanEmail = (email || "").trim().toLowerCase();
+    if (!cleanEmail) return;
+
+    if (mode === "pending") {
+      setPendingDeviceModal((prev) =>
+        prev ? { ...prev, sending: true, error: null } : null
+      );
+    } else {
+      setBlockedDeviceLock((prev) =>
+        prev ? { ...prev, step: "verify", sending: true, error: null } : null
+      );
+    }
+
+    try {
+      const res = await fetch("/api/auth/request-device-verification-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: cleanEmail,
+          deviceModel: device.modelo_dispositivo || "Computador",
+          browser: device.navegador || "Navegador Web",
+          ip: device.ip_dispositivo
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const msg =
+          data?.code === "MISSING_SMTP_PASS" || data?.error === "MISSING_SMTP_PASS"
+            ? "Envio de e-mail indisponível: variável SMTP_PASS não configurada no servidor."
+            : data?.error || data?.message || "Erro ao enviar código de verificação.";
+        if (mode === "pending") {
+          setPendingDeviceModal((prev) => (prev ? { ...prev, sending: false, error: msg } : null));
+        } else {
+          setBlockedDeviceLock((prev) => (prev ? { ...prev, sending: false, error: msg } : null));
+        }
+        return;
+      }
+
+      if (mode === "pending") {
+        setPendingDeviceModal((prev) =>
+          prev ? { ...prev, sending: false, token: data.token || "", sent: true } : null
+        );
+      } else {
+        setBlockedDeviceLock((prev) =>
+          prev ? { ...prev, sending: false, token: data.token || "" } : null
+        );
+      }
+    } catch (err: any) {
+      const msg = err?.message || "Erro ao solicitar verificação por e-mail.";
+      if (mode === "pending") {
+        setPendingDeviceModal((prev) => (prev ? { ...prev, sending: false, error: msg } : null));
+      } else {
+        setBlockedDeviceLock((prev) => (prev ? { ...prev, sending: false, error: msg } : null));
+      }
+    }
+  };
+
+  const checkAndSyncUserDevice = async (params: {
+    matricula: string;
+    email: string;
+    mode: "login" | "signup" | "restore";
+  }): Promise<{ blocked: boolean; device: DispositivoRecord | null }> => {
+    const mat = (params.matricula || "").trim();
+    const email = (params.email || "").trim().toLowerCase();
+    if (!mat || !supabaseGeral) {
+      return { blocked: false, device: null };
+    }
+
+    try {
+      const clientInfo = await fetchClientInfo();
+      const { data: rows, error } = await supabaseGeral
+        .from("dispositivos")
+        .select("*")
+        .eq("matricula_usuario", mat)
+        .order("ultimo_acesso", { ascending: false });
+
+      if (error) {
+        console.warn("Aviso ao consultar geral.dispositivos:", error.message);
+        return { blocked: false, device: null };
+      }
+
+      const devicesList = (rows || []) as DispositivoRecord[];
+      const matched = matchDeviceRecord(devicesList, clientInfo);
+      const nowIso = new Date().toISOString();
+
+      // 1. Dispositivo novo -> registra como pendente (primeiro recebe e_principal = true)
+      if (!matched) {
+        const isFirst = devicesList.length === 0;
+        const { data: inserted, error: insErr } = await supabaseGeral
+          .from("dispositivos")
+          .insert({
+            matricula_usuario: mat,
+            ip_dispositivo: clientInfo.ip,
+            modelo_dispositivo: clientInfo.modelo_dispositivo,
+            navegador: clientInfo.navegador,
+            e_principal: isFirst,
+            status: "pendente",
+            ultimo_acesso: nowIso,
+            criado_em: nowIso
+          })
+          .select("*")
+          .single();
+
+        if (insErr || !inserted) {
+          console.warn("Aviso ao registrar novo dispositivo:", insErr?.message);
+          return { blocked: false, device: null };
+        }
+
+        const newDev = inserted as DispositivoRecord;
+        setCurrentDeviceRecord(newDev);
+        if (params.mode !== "signup" && email) {
+          setPendingDeviceModal({
+            open: true,
+            device: newDev,
+            email,
+            matricula: mat,
+            token: "",
+            code: "",
+            sending: true,
+            verifying: false,
+            error: null,
+            sent: false
+          });
+          sendDeviceVerificationCode(newDev, email, "pending");
+        }
+        return { blocked: false, device: newDev };
+      }
+
+      // 2. Dispositivo bloqueado -> limpa sessão local e trava tela
+      if (matched.status === "bloqueado") {
+        if (params.mode !== "signup") {
+          await supabase?.auth.signOut().catch(() => {});
+          setUser(null);
+          localStorage.removeItem("aluradev_saved_user");
+          localStorage.removeItem("aluradev_custom_user");
+          localStorage.removeItem("aluradev_saved_guest");
+          setBlockedDeviceLock({
+            device: matched,
+            email,
+            matricula: mat,
+            step: "locked",
+            token: "",
+            code: "",
+            sending: false,
+            verifying: false,
+            error: null
+          });
+        }
+        return { blocked: true, device: matched };
+      }
+
+      // 3. Dispositivo pendente -> atualiza ultimo_acesso e exibe modal de verificação novamente
+      if (matched.status === "pendente") {
+        await supabaseGeral
+          .from("dispositivos")
+          .update({
+            ultimo_acesso: nowIso,
+            modelo_dispositivo: clientInfo.modelo_dispositivo,
+            navegador: clientInfo.navegador
+          })
+          .eq("id", matched.id)
+          .eq("matricula_usuario", mat);
+
+        const updatedPending = {
+          ...matched,
+          ultimo_acesso: nowIso,
+          modelo_dispositivo: clientInfo.modelo_dispositivo,
+          navegador: clientInfo.navegador
+        };
+        setCurrentDeviceRecord(updatedPending);
+        if (params.mode !== "signup" && email) {
+          setPendingDeviceModal({
+            open: true,
+            device: updatedPending,
+            email,
+            matricula: mat,
+            token: "",
+            code: "",
+            sending: true,
+            verifying: false,
+            error: null,
+            sent: false
+          });
+          sendDeviceVerificationCode(updatedPending, email, "pending");
+        }
+        return { blocked: false, device: updatedPending };
+      }
+
+      // 4. Dispositivo liberado -> apenas atualiza ultimo_acesso, modelo_dispositivo e navegador
+      await supabaseGeral
+        .from("dispositivos")
+        .update({
+          ultimo_acesso: nowIso,
+          modelo_dispositivo: clientInfo.modelo_dispositivo,
+          navegador: clientInfo.navegador
+        })
+        .eq("id", matched.id)
+        .eq("matricula_usuario", mat);
+
+      const updatedReleased = {
+        ...matched,
+        ultimo_acesso: nowIso,
+        modelo_dispositivo: clientInfo.modelo_dispositivo,
+        navegador: clientInfo.navegador
+      };
+      setCurrentDeviceRecord(updatedReleased);
+      return { blocked: false, device: updatedReleased };
+    } catch (err) {
+      console.warn("Erro no controle de dispositivo:", err);
+      return { blocked: false, device: null };
+    }
+  };
+
   // Load data from Supabase (public courses/tracks/users, and user session if authenticated)
   const loadDataFromSupabase = async (currentUser?: any) => {
     const targetUser = currentUser !== undefined ? currentUser : user;
-    if (!isSupabaseConfigured || !supabase) return;
+    if (!isSupabaseConfigured || !supabase || !supabaseGeral) return;
 
     try {
       // 1. Fetch trilhas from Supabase ('geral.trilha_de_estudo')
@@ -2422,6 +2695,21 @@ export default function App() {
           const studentNameVal = userRow.nome || targetUser.user_metadata?.nome || targetUser.user_metadata?.name || "Estudante";
           setStudentName(studentNameVal);
 
+          // Controle de Dispositivo na restauração de sessão
+          const resolvedDeviceMat = extractMatricula(userRow.matricula || targetUser.id || "");
+          const resolvedDeviceEmail = (userRow.email || targetEmail || "").trim().toLowerCase();
+          if (resolvedDeviceMat && deviceCheckedSessionRef.current !== resolvedDeviceMat) {
+            deviceCheckedSessionRef.current = resolvedDeviceMat;
+            const devStatus = await checkAndSyncUserDevice({
+              matricula: resolvedDeviceMat,
+              email: resolvedDeviceEmail,
+              mode: "restore"
+            });
+            if (devStatus.blocked) {
+              return;
+            }
+          }
+
           // Safe load completed partes and lessons
           try {
             const userMat = extractMatricula(userRow.matricula || targetUser.id || "");
@@ -2580,6 +2868,9 @@ export default function App() {
 
     setAuthLoading(true);
     try {
+      if (!supabase || !supabaseGeral) {
+        throw new Error("Serviço de banco de dados indisponível no momento.");
+      }
       const emailLower = authEmail.trim().toLowerCase();
 
       if (authMode === "login") {
@@ -2670,13 +2961,14 @@ export default function App() {
                 }
               };
 
-              // Migração silenciosa para formato seguro embaralhado caso ainda estivesse em texto limpo
-              if (storedPassword === authPassword) {
+              // Migração silenciosa para formato seguro embaralhado (pc.seg2_) caso ainda estivesse em texto limpo ou formato legado
+              if (!isLatestScrambleFormat(storedPassword)) {
+                const upgradedPassword = scramblePassword(authPassword);
                 try {
                   if (userRecord.matricula) {
-                    await supabaseGeral.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("matricula", userRecord.matricula);
+                    await supabaseGeral.from("usuarios").update({ senha: upgradedPassword }).eq("matricula", userRecord.matricula);
                   } else if (emailLower) {
-                    await supabaseGeral.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("email", emailLower);
+                    await supabaseGeral.from("usuarios").update({ senha: upgradedPassword }).eq("email", emailLower);
                   }
                 } catch (e) {}
               }
@@ -2776,10 +3068,10 @@ export default function App() {
 
         setAccountType("administrador");
 
+        const userMatForSync = extractMatricula(dbUserCheck?.matricula || postAuthCheck?.matricula || loggedUser.matricula || loggedUser.id || "");
         try {
-          const userMat = extractMatricula(dbUserCheck?.matricula || postAuthCheck?.matricula || loggedUser.matricula || loggedUser.id || "");
           const syncPayload: any = {
-            matricula: userMat,
+            matricula: userMatForSync,
             nome: nameToUse,
             email: emailLower,
             papel: mappedRole,
@@ -2797,6 +3089,19 @@ export default function App() {
           }).eq("email", emailLower);
         } catch (err) {
           console.error("Erro ao sincronizar usuario na tabela usuarios:", err);
+        }
+
+        if (userMatForSync) {
+          deviceCheckedSessionRef.current = userMatForSync;
+          const devCheck = await checkAndSyncUserDevice({
+            matricula: userMatForSync,
+            email: emailLower,
+            mode: "login"
+          });
+          if (devCheck.blocked) {
+            setAuthLoading(false);
+            return;
+          }
         }
 
         setUser(loggedUser);
@@ -2878,6 +3183,13 @@ export default function App() {
         } catch (e) {
           console.error("Erro ao sincronizar dados do usuário nas tabelas:", e);
         }
+
+        // Registrar dispositivo do cadastro como pendente (e principal)
+        await checkAndSyncUserDevice({
+          matricula: createdMatricula,
+          email: emailLower,
+          mode: "signup"
+        });
 
         // Salvar também no cache local de usuários criados
         try {
@@ -3149,12 +3461,14 @@ export default function App() {
         throw new Error(data.error || "Erro ao atualizar senha.");
       }
 
+      const scrambledResetPassword = scramblePassword(forgotNewPassword);
+
       // Atualiza senha no Supabase se o banco estiver conectado
       if (supabaseGeral) {
         try {
           await supabaseGeral
             .from("usuarios")
-            .update({ senha: scramblePassword(forgotNewPassword) })
+            .update({ senha: scrambledResetPassword })
             .eq("email", emailToUse);
         } catch (dbErr) {
           console.error("Erro ao sincronizar senha no Supabase:", dbErr);
@@ -3165,7 +3479,7 @@ export default function App() {
       setAllUsers((prevUsers) =>
         prevUsers.map((u) =>
           u.email?.toLowerCase() === emailToUse
-            ? { ...u, senha: forgotNewPassword, password: forgotNewPassword }
+            ? { ...u, senha: scrambledResetPassword, password: scrambledResetPassword }
             : u
         )
       );
@@ -3266,6 +3580,10 @@ export default function App() {
             await supabaseGeral.from("partes_aulas_concluidas").delete().eq("matricula_usuario", userMat);
             await supabaseGeral.from("cursos_concluidos").delete().eq("matricula_usuario", userMat);
             await supabaseGeral.from("dispositivos").delete().eq("matricula_usuario", userMat);
+            if (supabaseAssinaturas) {
+              await supabaseAssinaturas.from("pagamentos").delete().eq("matricula_usuario", userMat);
+              await supabaseAssinaturas.from("assinaturas").delete().eq("matricula_usuario", userMat);
+            }
             if (supabaseEstudio) {
               await supabaseEstudio.from("projetos").delete().eq("matricula_usuario", userMat);
             }
@@ -3333,6 +3651,9 @@ export default function App() {
     localStorage.removeItem("aluradev_custom_user");
     localStorage.removeItem("aluradev_saved_user");
     localStorage.removeItem("aluradev_saved_guest");
+    deviceCheckedSessionRef.current = null;
+    setCurrentDeviceRecord(null);
+    setPendingDeviceModal(null);
     setUser(null);
     setIsGuest(false);
     setIsProfileMenuOpen(false);
@@ -3410,7 +3731,21 @@ export default function App() {
 
     // Check entered password against logged-in admin user password or authPassword or allUsers state
     const loggedInUserObj = allUsers.find(u => u.id === user?.id || u.email?.toLowerCase() === user?.email?.toLowerCase());
-    const knownPass = (user as any)?.password || authPassword || loggedInUserObj?.password;
+    let knownPass = loggedInUserObj?.senha || loggedInUserObj?.password || (user as any)?.password || authPassword;
+
+    if (!knownPass && supabaseGeral && user?.email) {
+      try {
+        const { data: adminRow } = await supabaseGeral
+          .from("usuarios")
+          .select("senha")
+          .ilike("email", user.email.toLowerCase())
+          .limit(1)
+          .maybeSingle();
+        if (adminRow?.senha) {
+          knownPass = adminRow.senha;
+        }
+      } catch {}
+    }
 
     if (knownPass && !passwordsMatch(knownPass, inputPass)) {
       setDeleteErrorMsg("Senha incorreta. Por favor, digite a senha atual que você usa para fazer login.");
@@ -3446,6 +3781,10 @@ export default function App() {
             await supabaseGeral.from("partes_aulas_concluidas").delete().eq("matricula_usuario", targetMat);
             await supabaseGeral.from("cursos_concluidos").delete().eq("matricula_usuario", targetMat);
             await supabaseGeral.from("dispositivos").delete().eq("matricula_usuario", targetMat);
+            if (supabaseAssinaturas) {
+              await supabaseAssinaturas.from("pagamentos").delete().eq("matricula_usuario", targetMat);
+              await supabaseAssinaturas.from("assinaturas").delete().eq("matricula_usuario", targetMat);
+            }
             if (supabaseEstudio) {
               await supabaseEstudio.from("projetos").delete().eq("matricula_usuario", targetMat);
             }
@@ -3571,7 +3910,7 @@ export default function App() {
         nome: newUserName.trim(),
         email: emailFormatted,
         senha: scrambledUserPassword,
-        password: newUserPassword.trim(),
+        password: scrambledUserPassword,
         account_type: newUserRole,
         acesso: "Liberado",
         status: "Liberado",
@@ -3704,6 +4043,7 @@ export default function App() {
 
     const emailFormatted = editUserEmail.trim().toLowerCase();
     const targetMat = editingUser.matricula || extractMatricula(editingUser.id || "", allUsers);
+    const scrambledEditPass = editUserPassword.trim() ? scramblePassword(editUserPassword.trim()) : null;
 
     setAllUsers(prev => {
       return prev.map(u => {
@@ -3717,7 +4057,7 @@ export default function App() {
             status: editUserStatus,
             status_da_conta: editUserStatus,
             motivo: editUserStatus === "Bloqueado" ? editUserMotivo.trim() : "",
-            ...(editUserPassword.trim() ? { password: editUserPassword.trim() } : {})
+            ...(scrambledEditPass ? { senha: scrambledEditPass, password: scrambledEditPass } : {})
           };
         }
         return u;
@@ -3739,8 +4079,8 @@ export default function App() {
           const currentCount = typeof editingUser.quantidades_bloqueio === "number" ? editingUser.quantidades_bloqueio : 0;
           updatePayload.quantidades_bloqueio = currentCount + 1;
         }
-        if (editUserPassword.trim()) {
-          updatePayload.senha = scramblePassword(editUserPassword.trim());
+        if (scrambledEditPass) {
+          updatePayload.senha = scrambledEditPass;
         }
         const { error: uErr } = await supabaseGeral.from("usuarios").update(updatePayload).eq("matricula", targetMat || editingUser.id);
         if (uErr && emailFormatted) {
@@ -3765,7 +4105,8 @@ export default function App() {
       acesso: editUserStatus,
       status: editUserStatus,
       status_da_conta: editUserStatus,
-      motivo: editUserStatus === "Bloqueado" ? editUserMotivo.trim() : ""
+      motivo: editUserStatus === "Bloqueado" ? editUserMotivo.trim() : "",
+      ...(scrambledEditPass ? { senha: scrambledEditPass, password: scrambledEditPass } : {})
     };
 
     setEditingUser(updatedUserSnapshot);
@@ -3877,7 +4218,21 @@ export default function App() {
     }
 
     const loggedInUserObj = allUsers.find(u => u.id === user?.id || u.email?.toLowerCase() === user?.email?.toLowerCase());
-    const knownPass = (user as any)?.password || authPassword || loggedInUserObj?.password;
+    let knownPass = loggedInUserObj?.senha || loggedInUserObj?.password || (user as any)?.password || authPassword;
+
+    if (!knownPass && supabaseGeral && user?.email) {
+      try {
+        const { data: adminRow } = await supabaseGeral
+          .from("usuarios")
+          .select("senha")
+          .ilike("email", user.email.toLowerCase())
+          .limit(1)
+          .maybeSingle();
+        if (adminRow?.senha) {
+          knownPass = adminRow.senha;
+        }
+      } catch {}
+    }
 
     if (knownPass && !passwordsMatch(knownPass, inputPass)) {
       setDeleteTrilhaErrorMsg("Senha incorreta. Por favor, digite a senha atual que você usa para fazer login.");
@@ -4280,7 +4635,21 @@ export default function App() {
     }
 
     const loggedInUserObj = allUsers.find(u => u.id === user?.id || u.email?.toLowerCase() === user?.email?.toLowerCase());
-    const knownPass = (user as any)?.password || authPassword || loggedInUserObj?.password;
+    let knownPass = loggedInUserObj?.senha || loggedInUserObj?.password || (user as any)?.password || authPassword;
+
+    if (!knownPass && supabaseGeral && user?.email) {
+      try {
+        const { data: adminRow } = await supabaseGeral
+          .from("usuarios")
+          .select("senha")
+          .ilike("email", user.email.toLowerCase())
+          .limit(1)
+          .maybeSingle();
+        if (adminRow?.senha) {
+          knownPass = adminRow.senha;
+        }
+      } catch {}
+    }
 
     if (knownPass && !passwordsMatch(knownPass, inputPass)) {
       setDeleteCourseErrorMsg("Senha incorreta. Por favor, digite a senha atual que você usa para fazer login.");
@@ -5356,12 +5725,26 @@ export default function App() {
           if (pendingProfileChanges.email !== currentEmail) {
             dbUpdates.email = pendingProfileChanges.email;
           }
-          if (pendingProfileChanges.password) {
-            dbUpdates.senha = scramblePassword(pendingProfileChanges.password);
+          const scrambledProfilePassword = pendingProfileChanges.password
+            ? scramblePassword(pendingProfileChanges.password)
+            : null;
+          if (scrambledProfilePassword) {
+            dbUpdates.senha = scrambledProfilePassword;
           }
-          const { error: uErr } = await supabaseGeral.from("usuarios").update(dbUpdates).eq("matricula", userMat);
-          if (uErr && (currentEmail || pendingProfileChanges.email)) {
+          const { error: uErr } = supabaseGeral
+            ? await supabaseGeral.from("usuarios").update(dbUpdates).eq("matricula", userMat)
+            : { error: null };
+          if (uErr && (currentEmail || pendingProfileChanges.email) && supabaseGeral) {
             await supabaseGeral.from("usuarios").update(dbUpdates).eq("email", pendingProfileChanges.email || currentEmail);
+          }
+          if (scrambledProfilePassword) {
+            setAllUsers(prev =>
+              prev.map(u =>
+                u.matricula === userMat || u.email?.toLowerCase() === (pendingProfileChanges.email || currentEmail).toLowerCase()
+                  ? { ...u, email: pendingProfileChanges.email, name: pendingProfileChanges.name, senha: scrambledProfilePassword, password: scrambledProfilePassword }
+                  : u
+              )
+            );
           }
         } catch (dbErr) {
           console.error("Erro ao sincronizar dados no Supabase:", dbErr);
@@ -5544,6 +5927,157 @@ export default function App() {
           <div className="w-full h-1.5 bg-zinc-100 rounded-full overflow-hidden relative">
             <div className="w-2/5 h-full bg-gradient-to-r from-blue-600 via-[#0b439c] to-indigo-600 rounded-full animate-session-progress" />
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (blockedDeviceLock) {
+    return (
+      <div className="min-h-screen bg-[#fafafa] flex flex-col items-center justify-center p-4 sm:p-6 font-sans">
+        <div className="w-full max-w-md bg-white border border-red-200 rounded-3xl p-7 sm:p-8 shadow-xl space-y-6 text-center">
+          <div className="w-16 h-16 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center text-red-600 mx-auto">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+
+          <div className="space-y-1.5">
+            <h2 className="text-xl font-black text-zinc-900 font-display">
+              Seu dispositivo está bloqueado
+            </h2>
+            <p className="text-xs text-zinc-500 leading-relaxed">
+              O acesso a partir deste aparelho foi bloqueado nas configurações de segurança da conta.
+            </p>
+          </div>
+
+          <div className="bg-zinc-50 border border-zinc-200 rounded-2xl p-4 text-left text-xs space-y-1">
+            <div><span className="text-zinc-400">Dispositivo:</span> <strong className="text-zinc-800">{blockedDeviceLock.device.modelo_dispositivo || "Computador"}</strong></div>
+            <div><span className="text-zinc-400">Navegador:</span> <strong className="text-zinc-800">{blockedDeviceLock.device.navegador || "Navegador Web"}</strong></div>
+            <div><span className="text-zinc-400">Conta:</span> <strong className="text-zinc-800">{blockedDeviceLock.email}</strong></div>
+          </div>
+
+          {blockedDeviceLock.error && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700 flex items-center gap-2 text-left">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{blockedDeviceLock.error}</span>
+            </div>
+          )}
+
+          {blockedDeviceLock.step === "locked" ? (
+            <button
+              type="button"
+              disabled={blockedDeviceLock.sending}
+              onClick={() => sendDeviceVerificationCode(blockedDeviceLock.device, blockedDeviceLock.email, "blocked")}
+              className="w-full py-3.5 px-4 bg-[#0b439c] hover:bg-blue-800 disabled:opacity-50 text-white font-extrabold text-xs rounded-xl transition-all shadow-md shadow-blue-900/15 flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {blockedDeviceLock.sending ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Mail className="w-4 h-4" />
+              )}
+              <span>Desbloquear verificando por E-mail</span>
+            </button>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!supabaseGeral || !blockedDeviceLock) return;
+                const cleanCode = blockedDeviceLock.code.trim();
+                if (cleanCode.length !== 6) {
+                  setBlockedDeviceLock((prev) => (prev ? { ...prev, error: "Digite o código de 6 dígitos." } : null));
+                  return;
+                }
+                setBlockedDeviceLock((prev) => (prev ? { ...prev, verifying: true, error: null } : null));
+                try {
+                  const res = await fetch("/api/auth/verify-device-code", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      email: blockedDeviceLock.email,
+                      code: cleanCode,
+                      token: blockedDeviceLock.token
+                    })
+                  });
+                  const data = await res.json();
+                  if (!res.ok || !data.valid) {
+                    setBlockedDeviceLock((prev) =>
+                      prev ? { ...prev, verifying: false, error: data?.error || "Código inválido ou expirado." } : null
+                    );
+                    return;
+                  }
+
+                  const nowIso = new Date().toISOString();
+                  await supabaseGeral
+                    .from("dispositivos")
+                    .update({ status: "liberado", ultimo_acesso: nowIso })
+                    .eq("id", blockedDeviceLock.device.id)
+                    .eq("matricula_usuario", blockedDeviceLock.matricula);
+
+                  const unlockedEmail = blockedDeviceLock.email;
+                  setBlockedDeviceLock(null);
+                  deviceCheckedSessionRef.current = null;
+                  setAuthMode("login");
+                  setAuthEmail(unlockedEmail);
+                  setAuthError(null);
+                } catch (err: any) {
+                  setBlockedDeviceLock((prev) =>
+                    prev ? { ...prev, verifying: false, error: err?.message || "Erro ao validar código." } : null
+                  );
+                }
+              }}
+              className="space-y-4 text-left"
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-zinc-700 uppercase tracking-wider">
+                    Código de 6 dígitos
+                  </label>
+                  <button
+                    type="button"
+                    disabled={blockedDeviceLock.sending}
+                    onClick={() => sendDeviceVerificationCode(blockedDeviceLock.device, blockedDeviceLock.email, "blocked")}
+                    className="text-xs font-bold text-[#0b439c] hover:underline cursor-pointer"
+                  >
+                    {blockedDeviceLock.sending ? "Enviando..." : "Reenviar"}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  maxLength={6}
+                  autoFocus
+                  value={blockedDeviceLock.code}
+                  onChange={(e) => {
+                    const val = e.target.value.replace(/\D/g, "").slice(0, 6);
+                    setBlockedDeviceLock((prev) => (prev ? { ...prev, code: val, error: null } : null));
+                  }}
+                  placeholder="000000"
+                  className="w-full text-center font-mono text-2xl font-black tracking-[0.4em] bg-zinc-50 border-2 border-zinc-200 focus:border-[#0b439c] rounded-xl py-3 text-zinc-900 focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={blockedDeviceLock.verifying || blockedDeviceLock.sending || blockedDeviceLock.code.length !== 6}
+                className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {blockedDeviceLock.verifying ? <Loader2 className="w-4 h-4 animate-spin" /> : <Unlock className="w-4 h-4" />}
+                <span>Confirmar e Desbloquear Dispositivo</span>
+              </button>
+            </form>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setBlockedDeviceLock(null);
+              deviceCheckedSessionRef.current = null;
+              setAuthPassword("");
+              setAuthError(null);
+            }}
+            className="w-full py-2 text-xs font-bold text-zinc-500 hover:text-zinc-800 flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Voltar para o Login</span>
+          </button>
         </div>
       </div>
     );
@@ -6791,6 +7325,32 @@ export default function App() {
                 <span>NOTIFICAÇÕES</span>
               </button>
 
+              <button
+                type="button"
+                onClick={() => navigateToTab("dispositivos")}
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                  activeTab === "dispositivos"
+                    ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
+                    : "text-zinc-700 hover:bg-zinc-100"
+                }`}
+              >
+                <Laptop className="w-5 h-5 shrink-0" />
+                <span>DISPOSITIVOS</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateToTab("assinaturas")}
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                  activeTab === "assinaturas"
+                    ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
+                    : "text-zinc-700 hover:bg-zinc-100"
+                }`}
+              >
+                <CreditCard className="w-5 h-5 shrink-0" />
+                <span>ASSINATURAS</span>
+              </button>
+
               <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider px-3 mt-5 mb-2 select-none">
                 Minha Conta
               </p>
@@ -7038,6 +7598,26 @@ export default function App() {
                   <Bell className="w-5 h-5 text-amber-600 group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Notificações</h4>
                   <p className="text-xs text-zinc-500">Emissão e controle de comunicados oficiais, avisos gerais e alertas diretos aos alunos.</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => navigateToTab("dispositivos")}
+                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                >
+                  <Laptop className="w-5 h-5 text-[#0b439c] group-hover:scale-110 transition-transform" />
+                  <h4 className="font-bold text-sm text-zinc-900">Dispositivos</h4>
+                  <p className="text-xs text-zinc-500">Controle de aparelhos conectados, IPs protegidos por senha, liberação e bloqueio de sessões.</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => navigateToTab("assinaturas")}
+                  className="p-5 bg-zinc-50 hover:bg-emerald-50/50 border border-zinc-200 hover:border-emerald-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                >
+                  <CreditCard className="w-5 h-5 text-emerald-600 group-hover:scale-110 transition-transform" />
+                  <h4 className="font-bold text-sm text-zinc-900">Assinaturas</h4>
+                  <p className="text-xs text-zinc-500">Consulta de planos gerenciados via Stripe, renovações por matrícula e histórico de pagamentos.</p>
                 </button>
               </div>
             </div>
@@ -12053,7 +12633,8 @@ export default function App() {
           <DocumentosManager
             allUsers={allUsers}
             currentAdminName={studentName}
-            currentUserId={user?.user_metadata?.matricula || user?.id}
+            currentUserId={user?.id ? String(user.id) : ""}
+            currentUserMatricula={extractMatricula((user as any)?.matricula || user?.id || "", allUsers)}
             routeEditingDocId={routeEditingDocId}
             onEditorModeChange={(isEditing, docId) => {
               setIsEditingDocument(isEditing);
@@ -12081,6 +12662,28 @@ export default function App() {
             currentUserId={user?.user_metadata?.matricula || user?.id}
             initialTargetMatricula={targetMatriculaForNotif}
           />
+        )}
+
+        {activeTab === "dispositivos" && (
+          <DispositivosManager
+            currentUserMatricula={extractMatricula((user as any)?.matricula || user?.id || "", allUsers)}
+            currentUserEmail={user?.email || ""}
+            currentUserName={studentName}
+            allUsers={allUsers}
+            currentDeviceId={currentDeviceRecord?.id ?? null}
+            onDeviceUpdated={(updated) => {
+              if (currentDeviceRecord && updated.id === currentDeviceRecord.id) {
+                setCurrentDeviceRecord(updated);
+              }
+            }}
+            onCurrentDeviceTerminated={async () => {
+              await handleLogout();
+            }}
+          />
+        )}
+
+        {activeTab === "assinaturas" && (
+          <AssinaturasManager allUsers={allUsers} />
         )}
 
       </main>
@@ -12292,6 +12895,34 @@ export default function App() {
                 >
                   <Bell className="w-5 h-5" />
                   NOTIFICAÇÕES
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigateToTab("dispositivos");
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                    activeTab === "dispositivos" ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10" : "text-zinc-700 hover:bg-zinc-100"
+                  }`}
+                >
+                  <Laptop className="w-5 h-5" />
+                  DISPOSITIVOS
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigateToTab("assinaturas");
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                    activeTab === "assinaturas" ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10" : "text-zinc-700 hover:bg-zinc-100"
+                  }`}
+                >
+                  <CreditCard className="w-5 h-5" />
+                  ASSINATURAS
                 </button>
 
                 <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider px-3 mt-5 mb-2 select-none">
@@ -14450,6 +15081,166 @@ export default function App() {
 
 
 
+      {/* ==================== MODAL DE VERIFICAÇÃO DE DISPOSITIVO PENDENTE ==================== */}
+      {pendingDeviceModal?.open && (
+        <div
+          className="fixed inset-0 z-[230] flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs overflow-y-auto overscroll-contain"
+          onClick={() => {
+            if (!pendingDeviceModal.verifying) setPendingDeviceModal(null);
+          }}
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!supabaseGeral || !pendingDeviceModal) return;
+              const cleanCode = pendingDeviceModal.code.trim();
+              if (cleanCode.length !== 6) {
+                setPendingDeviceModal((prev) =>
+                  prev ? { ...prev, error: "Digite o código de 6 dígitos enviado ao seu e-mail." } : null
+                );
+                return;
+              }
+              setPendingDeviceModal((prev) => (prev ? { ...prev, verifying: true, error: null } : null));
+              try {
+                const res = await fetch("/api/auth/verify-device-code", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    email: pendingDeviceModal.email,
+                    code: cleanCode,
+                    token: pendingDeviceModal.token
+                  })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.valid) {
+                  setPendingDeviceModal((prev) =>
+                    prev ? { ...prev, verifying: false, error: data?.error || "Código incorreto ou expirado." } : null
+                  );
+                  return;
+                }
+
+                const nowIso = new Date().toISOString();
+                await supabaseGeral
+                  .from("dispositivos")
+                  .update({ status: "liberado", ultimo_acesso: nowIso })
+                  .eq("id", pendingDeviceModal.device.id)
+                  .eq("matricula_usuario", pendingDeviceModal.matricula);
+
+                setCurrentDeviceRecord({
+                  ...pendingDeviceModal.device,
+                  status: "liberado",
+                  ultimo_acesso: nowIso
+                });
+                setPendingDeviceModal(null);
+              } catch (err: any) {
+                setPendingDeviceModal((prev) =>
+                  prev ? { ...prev, verifying: false, error: err?.message || "Erro ao verificar dispositivo." } : null
+                );
+              }
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl border border-zinc-200 space-y-5 my-auto"
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-blue-50 text-[#0b439c] flex items-center justify-center shrink-0 border border-blue-100">
+                <Laptop className="w-6 h-6" />
+              </div>
+              <div className="flex-1">
+                <h3 className="text-lg font-black text-zinc-900 font-display">
+                  Verificação de Novo Dispositivo
+                </h3>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  {pendingDeviceModal.device.modelo_dispositivo || "Computador"} •{" "}
+                  {pendingDeviceModal.device.navegador || "Navegador Web"}
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-zinc-50 border border-zinc-200 rounded-2xl p-4 text-xs text-zinc-600 space-y-1.5 leading-relaxed">
+              {pendingDeviceModal.sending ? (
+                <div className="flex items-center gap-2 font-bold text-[#0b439c]">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Enviando código de 6 dígitos para {pendingDeviceModal.email}...</span>
+                </div>
+              ) : (
+                <p>
+                  Este dispositivo ainda está <strong className="text-amber-700">pendente</strong> de verificação.
+                  Insira o código de 6 dígitos enviado para{" "}
+                  <strong className="text-zinc-900">{pendingDeviceModal.email}</strong>.
+                </p>
+              )}
+            </div>
+
+            {pendingDeviceModal.error && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-700 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{pendingDeviceModal.error}</span>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-zinc-700 uppercase tracking-wider">
+                  Código de 6 dígitos
+                </label>
+                <button
+                  type="button"
+                  disabled={pendingDeviceModal.sending || pendingDeviceModal.verifying}
+                  onClick={() =>
+                    sendDeviceVerificationCode(
+                      pendingDeviceModal.device,
+                      pendingDeviceModal.email,
+                      "pending"
+                    )
+                  }
+                  className="text-xs font-bold text-[#0b439c] hover:underline disabled:opacity-50 cursor-pointer"
+                >
+                  Reenviar código
+                </button>
+              </div>
+              <input
+                type="text"
+                maxLength={6}
+                autoFocus
+                value={pendingDeviceModal.code}
+                onChange={(e) => {
+                  const val = e.target.value.replace(/\D/g, "").slice(0, 6);
+                  setPendingDeviceModal((prev) => (prev ? { ...prev, code: val, error: null } : null));
+                }}
+                placeholder="000000"
+                className="w-full text-center tracking-[0.4em] text-2xl font-black font-mono bg-zinc-50 border-2 border-zinc-200 rounded-2xl py-3 text-zinc-900 focus:outline-none focus:border-[#0b439c] focus:bg-white"
+              />
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-2.5 pt-2 border-t border-zinc-100">
+              <button
+                type="button"
+                disabled={pendingDeviceModal.verifying}
+                onClick={() => setPendingDeviceModal(null)}
+                className="w-full sm:w-auto px-4 py-2.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-bold text-xs rounded-xl cursor-pointer"
+              >
+                Deixar para depois
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  pendingDeviceModal.verifying ||
+                  pendingDeviceModal.sending ||
+                  pendingDeviceModal.code.length !== 6
+                }
+                className="w-full sm:w-auto px-5 py-2.5 bg-[#0b439c] hover:bg-blue-800 disabled:opacity-50 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {pendingDeviceModal.verifying ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
+                <span>Verificar Dispositivo</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

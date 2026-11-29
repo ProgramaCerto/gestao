@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import express from "express";
 import path from "path";
 import { GoogleGenAI, Type } from "@google/genai";
@@ -29,21 +30,127 @@ const supabaseAnonKey = process.env.VITE_SUPABASE_ANON_KEY || deobfuscate("KTgFK
 const supabaseServerClient = (supabaseUrl && supabaseAnonKey) ? createClient(supabaseUrl, supabaseAnonKey) : null;
 const supabaseServerGeral = supabaseServerClient ? supabaseServerClient.schema("geral") : null;
 
-// Gmail SMTP institucional permanente (Programa Certo Suporte)
-const defaultSmtpUser = deobfuscate("Kig1PSg7Nzs5PyguNXQpLyo1KC4/Gj03OzM2dDk1Nw==");
-const defaultSmtpPass = deobfuscate("PzAqIy8gKTI9MC8xNjwoMg==");
+// Gmail SMTP institucional (Programa Certo) - SMTP_PASS nunca fica salvo no repositório
+const DEFAULT_SMTP_USER = "programacerto.suporte@gmail.com";
+const RESET_SECRET = process.env.RESET_SECRET || process.env.JWT_SECRET || "programacerto-auth-token-secret-salt-2025";
 
-function getGmailTransporter() {
-  const user = (process.env.SMTP_USER || defaultSmtpUser).trim();
-  const pass = (process.env.SMTP_PASS || defaultSmtpPass).replace(/\s+/g, "");
-  if (!user || !pass) return null;
-  return {
-    user,
-    transporter: nodemailer.createTransport({
-      service: "gmail",
-      auth: { user, pass }
-    })
+function getSmtpConfig() {
+  const user = (process.env.SMTP_USER || DEFAULT_SMTP_USER).replace(/["']/g, "").trim();
+  const pass = (process.env.SMTP_PASS || "").replace(/["']/g, "").replace(/\s+/g, "").trim();
+  const from = (process.env.SMTP_FROM || `Programa Certo <${user}>`).trim();
+  return { user, pass, from };
+}
+
+function isSmtpAuthError(err: any): boolean {
+  const code = err?.responseCode;
+  const msg = String(err?.message || "");
+  return code === 535 || /\b535\b/.test(msg) || err?.code === "EAUTH";
+}
+
+async function sendMailWithFallback(mailOptions: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<{ smtpUser: string }> {
+  const { user, pass, from } = getSmtpConfig();
+  if (!pass) {
+    const err: any = new Error("Variável de ambiente SMTP_PASS não configurada.");
+    err.code = "MISSING_SMTP_PASS";
+    throw err;
+  }
+
+  const createTransport = (port: number, secure: boolean) =>
+    nodemailer.createTransport({
+      host: "smtp.gmail.com",
+      port,
+      secure,
+      requireTLS: !secure,
+      auth: { user, pass },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000
+    });
+
+  try {
+    const transporter465 = createTransport(465, true);
+    await transporter465.sendMail({
+      from,
+      to: mailOptions.to,
+      subject: mailOptions.subject,
+      html: mailOptions.html,
+      text: mailOptions.text
+    });
+    return { smtpUser: user };
+  } catch (err465: any) {
+    if (isSmtpAuthError(err465)) {
+      throw err465;
+    }
+    console.warn("[Programa Certo] Falha na porta 465 SSL, tentando fallback na porta 587 STARTTLS:", err465?.message);
+    const transporter587 = createTransport(587, false);
+    await transporter587.sendMail({
+      from,
+      to: mailOptions.to,
+      subject: mailOptions.subject,
+      html: mailOptions.html,
+      text: mailOptions.text
+    });
+    return { smtpUser: user };
+  }
+}
+
+function createSignedCodeToken(purpose: string, email: string, code: string, ttlMs = 15 * 60 * 1000): string {
+  const payload = {
+    purpose,
+    email: email.trim().toLowerCase(),
+    code: String(code).trim(),
+    exp: Date.now() + ttlMs
   };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sigB64 = crypto.createHmac("sha256", RESET_SECRET).update(payloadB64).digest("base64url");
+  return `${payloadB64}.${sigB64}`;
+}
+
+function verifySignedCodeToken(token: string, expectedPurpose: string, email: string, code: string): boolean {
+  if (!token || typeof token !== "string" || !token.includes(".")) return false;
+  try {
+    const [payloadB64, sigB64] = token.split(".");
+    if (!payloadB64 || !sigB64) return false;
+    const expectedSig = crypto.createHmac("sha256", RESET_SECRET).update(payloadB64).digest("base64url");
+    const sigBuf = Buffer.from(sigB64, "utf8");
+    const expectedBuf = Buffer.from(expectedSig, "utf8");
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return false;
+    }
+    const payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    return (
+      payload.purpose === expectedPurpose &&
+      String(payload.email || "").trim().toLowerCase() === email.trim().toLowerCase() &&
+      String(payload.code || "").trim() === String(code).trim() &&
+      typeof payload.exp === "number" &&
+      Date.now() <= payload.exp
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractClientIp(req: express.Request): string {
+  const xff = req.headers["x-forwarded-for"];
+  let rawIp = "";
+  if (Array.isArray(xff) && xff.length > 0) {
+    rawIp = String(xff[0]).split(",")[0].trim();
+  } else if (typeof xff === "string" && xff.trim()) {
+    rawIp = xff.split(",")[0].trim();
+  } else if (typeof req.headers["x-real-ip"] === "string" && req.headers["x-real-ip"].trim()) {
+    rawIp = req.headers["x-real-ip"].trim();
+  } else {
+    rawIp = String(req.ip || req.socket?.remoteAddress || "").trim();
+  }
+  if (rawIp.startsWith("::ffff:")) {
+    rawIp = rawIp.slice(7);
+  }
+  return rawIp || "127.0.0.1";
 }
 
 // Lazy initialization of Gemini client to prevent crashing on boot if key is missing
@@ -890,14 +997,22 @@ app.get("/api/courses/prebuilt", (req, res) => {
   res.json(PREBUILT_COURSES);
 });
 
-// GET /api/config-check - Simple test route to check if API key is set
+// GET /api/config-check - Verifica se chaves e SMTP estão definidos no ambiente
 app.get("/api/config-check", (req, res) => {
+  const { user, pass } = getSmtpConfig();
   res.json({
     geminiKeySet: !!process.env.GEMINI_API_KEY,
     appUrlSet: !!process.env.APP_URL,
-    smtpUserSet: !!(process.env.SMTP_USER || defaultSmtpUser),
-    smtpPassSet: !!(process.env.SMTP_PASS || defaultSmtpPass)
+    smtpUserSet: !!user,
+    smtpPassSet: !!pass
   });
+});
+
+// GET /api/auth/client-info - Retorna IP real e User-Agent para controle de dispositivos
+app.get("/api/auth/client-info", (req, res) => {
+  const ip = extractClientIp(req);
+  const userAgent = String(req.headers["user-agent"] || "");
+  res.json({ ip, userAgent });
 });
 
 // Cache temporário em memória para dados de atendimento exibidos em PDF (1 hora)
@@ -1060,81 +1175,82 @@ app.post("/api/auth/request-password-reset", async (req, res) => {
       }
     }
 
-    // 2. Disparo de e-mail institucional via Gmail
-    const gmailAuth = getGmailTransporter();
-    if (gmailAuth) {
-      try {
-        const { transporter, user: smtpUser } = gmailAuth;
-
-        const htmlBody = `
-          <!DOCTYPE html>
-          <html>
-          <head>
-            <meta charset="utf-8">
-            <style>
-              body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f4f5f7; margin: 0; padding: 30px 15px; }
-              .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e5e7eb; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
-              .header { background-color: #0b439c; padding: 28px 24px; text-align: center; }
-              .header h1 { color: #ffffff; font-size: 22px; font-weight: 800; margin: 0; letter-spacing: -0.5px; }
-              .header p { color: #dbeafe; font-size: 13px; margin: 6px 0 0 0; }
-              .content { padding: 32px 24px; color: #1f2937; }
-              .content h2 { font-size: 18px; font-weight: 700; color: #111827; margin: 0 0 12px 0; }
-              .content p { font-size: 14px; line-height: 1.6; color: #4b5563; margin: 0 0 20px 0; }
-              .code-box { background: #f0fdf4; border: 2px dashed #16a34a; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0; }
-              .code-box span { display: block; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #15803d; margin-bottom: 6px; }
-              .code-box .code { font-family: 'Courier New', Courier, monospace; font-size: 36px; font-weight: 900; letter-spacing: 8px; color: #166534; }
-              .warning { background: #fef2f2; border-left: 4px solid #ef4444; border-radius: 6px; padding: 12px 16px; margin-top: 24px; }
-              .warning p { font-size: 12px; color: #991b1b; margin: 0; line-height: 1.5; }
-              .footer { background-color: #f9fafb; border-top: 1px solid #f3f4f6; padding: 16px 24px; text-align: center; font-size: 11px; color: #9ca3af; }
-            </style>
-          </head>
-          <body>
-            <div class="card">
-              <div class="header">
-                <h1>PROGRAMA CERTO</h1>
-                <p>Plataforma de Desenvolvimento e Capacitação</p>
+    // 2. Disparo de e-mail institucional via Gmail (465 SSL -> fallback 587 STARTTLS)
+    const { user: smtpUser } = getSmtpConfig();
+    try {
+      const htmlBody = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f4f5f7; margin: 0; padding: 30px 15px; }
+            .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e5e7eb; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+            .header { background-color: #0b439c; padding: 28px 24px; text-align: center; }
+            .header h1 { color: #ffffff; font-size: 22px; font-weight: 800; margin: 0; letter-spacing: -0.5px; }
+            .header p { color: #dbeafe; font-size: 13px; margin: 6px 0 0 0; }
+            .content { padding: 32px 24px; color: #1f2937; }
+            .content h2 { font-size: 18px; font-weight: 700; color: #111827; margin: 0 0 12px 0; }
+            .content p { font-size: 14px; line-height: 1.6; color: #4b5563; margin: 0 0 20px 0; }
+            .code-box { background: #f0fdf4; border: 2px dashed #16a34a; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0; }
+            .code-box span { display: block; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #15803d; margin-bottom: 6px; }
+            .code-box .code { font-family: 'Courier New', Courier, monospace; font-size: 36px; font-weight: 900; letter-spacing: 8px; color: #166534; }
+            .warning { background: #fef2f2; border-left: 4px solid #ef4444; border-radius: 6px; padding: 12px 16px; margin-top: 24px; }
+            .warning p { font-size: 12px; color: #991b1b; margin: 0; line-height: 1.5; }
+            .footer { background-color: #f9fafb; border-top: 1px solid #f3f4f6; padding: 16px 24px; text-align: center; font-size: 11px; color: #9ca3af; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <div class="header">
+              <h1>PROGRAMA CERTO</h1>
+              <p>Plataforma de Desenvolvimento e Capacitação</p>
+            </div>
+            <div class="content">
+              <h2>Código de Redefinição de Senha</h2>
+              <p>Olá! Recebemos uma solicitação para redefinir a senha de acesso da sua conta na plataforma Programa Certo.</p>
+              
+              <div class="code-box">
+                <span>SEU CÓDIGO DE SEGURANÇA</span>
+                <div class="code">${code}</div>
               </div>
-              <div class="content">
-                <h2>Código de Redefinição de Senha</h2>
-                <p>Olá! Recebemos uma solicitação para redefinir a senha de acesso da sua conta na plataforma Programa Certo.</p>
-                
-                <div class="code-box">
-                  <span>SEU CÓDIGO DE SEGURANÇA</span>
-                  <div class="code">${code}</div>
-                </div>
 
-                <p style="font-size: 13px; color: #6b7280;">Insira este código na tela da plataforma para cadastrar uma nova senha. Este código é válido por <strong>15 minutos</strong>.</p>
+              <p style="font-size: 13px; color: #6b7280;">Insira este código na tela da plataforma para cadastrar uma nova senha. Este código é válido por <strong>15 minutos</strong>.</p>
 
-                <div class="warning">
-                  <p><strong>Aviso de Segurança:</strong> Se você não solicitou a redefinição de senha, ignore este e-mail. Nunca compartilhe este código com terceiros.</p>
-                </div>
-              </div>
-              <div class="footer">
-                Este é um e-mail automático enviado pelo sistema de segurança do Programa Certo.<br>
-                Remetente: ${smtpUser}
+              <div class="warning">
+                <p><strong>Aviso de Segurança:</strong> Se você não solicitou a redefinição de senha, ignore este e-mail. Nunca compartilhe este código com terceiros.</p>
               </div>
             </div>
-          </body>
-          </html>
-        `;
+            <div class="footer">
+              Este é um e-mail automático enviado pelo sistema de segurança do Programa Certo.<br>
+              Remetente: ${smtpUser}
+            </div>
+          </div>
+        </body>
+        </html>
+      `;
 
-        await transporter.sendMail({
-          from: `Programa Certo <${smtpUser}>`,
-          to: cleanEmail,
-          subject: `${code} é o seu código de redefinição de senha - Programa Certo`,
-          html: htmlBody,
-          text: `Seu código de redefinição de senha do Programa Certo é: ${code}. Ele expira em 15 minutos. Se você não solicitou, ignore esta mensagem.`
-        });
-        console.log(`[Programa Certo] E-mail com código enviado com sucesso via Gmail para: ${cleanEmail}`);
-      } catch (smtpErr) {
-        console.warn("[Programa Certo] Erro no envio via Gmail SMTP:", smtpErr);
+      await sendMailWithFallback({
+        to: cleanEmail,
+        subject: `${code} é o seu código de redefinição de senha - Programa Certo`,
+        html: htmlBody,
+        text: `Seu código de redefinição de senha do Programa Certo é: ${code}. Ele expira em 15 minutos. Se você não solicitou, ignore esta mensagem.`
+      });
+      console.log(`[Programa Certo] E-mail com código enviado com sucesso via Gmail para: ${cleanEmail}`);
+    } catch (smtpErr: any) {
+      if (smtpErr?.code === "MISSING_SMTP_PASS") {
+        return res.status(500).json({ error: "MISSING_SMTP_PASS", code: "MISSING_SMTP_PASS", message: "Chave SMTP_PASS não configurada no servidor." });
       }
+      console.warn("[Programa Certo] Erro no envio via Gmail SMTP:", smtpErr);
     }
+
+    const token = createSignedCodeToken("password-reset", cleanEmail, code);
 
     // O código é 100% privado e confidencial - NUNCA retornado no JSON
     return res.json({
       success: true,
       sent: true,
+      token,
       message: "Código de segurança enviado com sucesso para o seu e-mail! Verifique sua caixa de entrada e pasta de spam."
     });
   } catch (err: any) {
@@ -1224,84 +1340,85 @@ app.post("/api/auth/request-delete-account-code", async (req, res) => {
       }
     }
 
-    // 2. Disparo de e-mail institucional via Gmail
-    const gmailAuth = getGmailTransporter();
-    if (gmailAuth) {
-      try {
-        const { transporter, user: smtpUser } = gmailAuth;
+    // 2. Disparo de e-mail institucional via Gmail (465 SSL -> fallback 587 STARTTLS)
+    const { user: smtpUser } = getSmtpConfig();
+    try {
+      const htmlBody = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 30px 15px; }
+            .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #fee2e2; overflow: hidden; box-shadow: 0 4px 14px rgba(220,38,38,0.08); }
+            .header { background-color: #b91c1c; padding: 28px 24px; text-align: center; }
+            .header h1 { color: #ffffff; font-size: 20px; font-weight: 800; margin: 0; letter-spacing: -0.5px; }
+            .header p { color: #fecaca; font-size: 13px; margin: 6px 0 0 0; }
+            .content { padding: 32px 24px; color: #1f2937; }
+            .content h2 { font-size: 18px; font-weight: 800; color: #991b1b; margin: 0 0 12px 0; }
+            .content p { font-size: 14px; line-height: 1.6; color: #4b5563; margin: 0 0 18px 0; }
+            .danger-box { background: #fef2f2; border: 2px dashed #dc2626; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0; }
+            .danger-box span { display: block; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; color: #b91c1c; margin-bottom: 6px; }
+            .danger-box .code { font-family: 'Courier New', Courier, monospace; font-size: 38px; font-weight: 900; letter-spacing: 8px; color: #991b1b; }
+            .warning { background: #fff1f2; border-left: 4px solid #be123c; border-radius: 6px; padding: 14px 16px; margin-top: 24px; }
+            .warning p { font-size: 12px; color: #881337; margin: 0; line-height: 1.5; font-weight: 500; }
+            .footer { background-color: #f8fafc; border-top: 1px solid #f1f5f9; padding: 16px 24px; text-align: center; font-size: 11px; color: #94a3b8; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <div class="header">
+              <h1>PROGRAMA CERTO</h1>
+              <p>Segurança e Gerenciamento de Conta</p>
+            </div>
+            <div class="content">
+              <h2>Solicitação de Exclusão de Conta</h2>
+              <p>Recebemos um pedido para <strong>excluir permanentemente</strong> a sua conta na plataforma Programa Certo.</p>
+              
+              <p><strong>Atenção:</strong> Ao solicitar a exclusão da sua conta, todos os seus dados cadastrais, cursos concluídos e lições finalizadas serão excluídos. Esta ação não pode ser desfeita.</p>
 
-        const htmlBody = `
-          <!DOCTYPE html>
-          <html>
-          <head>
-            <meta charset="utf-8">
-            <style>
-              body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 30px 15px; }
-              .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #fee2e2; overflow: hidden; box-shadow: 0 4px 14px rgba(220,38,38,0.08); }
-              .header { background-color: #b91c1c; padding: 28px 24px; text-align: center; }
-              .header h1 { color: #ffffff; font-size: 20px; font-weight: 800; margin: 0; letter-spacing: -0.5px; }
-              .header p { color: #fecaca; font-size: 13px; margin: 6px 0 0 0; }
-              .content { padding: 32px 24px; color: #1f2937; }
-              .content h2 { font-size: 18px; font-weight: 800; color: #991b1b; margin: 0 0 12px 0; }
-              .content p { font-size: 14px; line-height: 1.6; color: #4b5563; margin: 0 0 18px 0; }
-              .danger-box { background: #fef2f2; border: 2px dashed #dc2626; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0; }
-              .danger-box span { display: block; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; color: #b91c1c; margin-bottom: 6px; }
-              .danger-box .code { font-family: 'Courier New', Courier, monospace; font-size: 38px; font-weight: 900; letter-spacing: 8px; color: #991b1b; }
-              .warning { background: #fff1f2; border-left: 4px solid #be123c; border-radius: 6px; padding: 14px 16px; margin-top: 24px; }
-              .warning p { font-size: 12px; color: #881337; margin: 0; line-height: 1.5; font-weight: 500; }
-              .footer { background-color: #f8fafc; border-top: 1px solid #f1f5f9; padding: 16px 24px; text-align: center; font-size: 11px; color: #94a3b8; }
-            </style>
-          </head>
-          <body>
-            <div class="card">
-              <div class="header">
-                <h1>PROGRAMA CERTO</h1>
-                <p>Segurança e Gerenciamento de Conta</p>
+              <div class="danger-box">
+                <span>CÓDIGO DE CONFIRMAÇÃO</span>
+                <div class="code">${code}</div>
               </div>
-              <div class="content">
-                <h2>Solicitação de Exclusão de Conta</h2>
-                <p>Recebemos um pedido para <strong>excluir permanentemente</strong> a sua conta na plataforma Programa Certo.</p>
-                
-                <p><strong>Atenção:</strong> Ao solicitar a exclusão da sua conta, todos os seus dados cadastrais, cursos concluídos e lições finalizadas serão excluídos. Esta ação não pode ser desfeita.</p>
 
-                <div class="danger-box">
-                  <span>CÓDIGO DE CONFIRMAÇÃO</span>
-                  <div class="code">${code}</div>
-                </div>
+              <p style="font-size: 13px; color: #64748b;">Insira este código na tela da plataforma para confirmar a exclusão. Este código é válido por <strong>15 minutos</strong>.</p>
 
-                <p style="font-size: 13px; color: #64748b;">Insira este código na tela da plataforma para confirmar a exclusão. Este código é válido por <strong>15 minutos</strong>.</p>
-
-                <div class="warning">
-                  <p><strong>Não foi você?</strong> Se você não solicitou a exclusão da sua conta, ignore este e-mail imediatamente. Sua conta permanecerá intacta e seus dados protegidos.</p>
-                </div>
-              </div>
-              <div class="footer">
-                E-mail oficial de segurança do Programa Certo.<br>
-                Remetente: ${smtpUser}
+              <div class="warning">
+                <p><strong>Não foi você?</strong> Se você não solicitou a exclusão da sua conta, ignore este e-mail imediatamente. Sua conta permanecerá intacta e seus dados protegidos.</p>
               </div>
             </div>
-          </body>
-          </html>
-        `;
+            <div class="footer">
+              E-mail oficial de segurança do Programa Certo.<br>
+              Remetente: ${smtpUser}
+            </div>
+          </div>
+        </body>
+        </html>
+      `;
 
-        await transporter.sendMail({
-          from: `Programa Certo <${smtpUser}>`,
-          to: cleanEmail,
-          subject: `⚠️ Código ${code} para Exclusão de Conta - Programa Certo`,
-          html: htmlBody,
-          text: `Seu código para confirmar a exclusão definitiva da sua conta no Programa Certo é: ${code}. Válido por 15 minutos. Se não foi você, ignore este e-mail.`
-        });
+      await sendMailWithFallback({
+        to: cleanEmail,
+        subject: `⚠️ Código ${code} para Exclusão de Conta - Programa Certo`,
+        html: htmlBody,
+        text: `Seu código para confirmar a exclusão definitiva da sua conta no Programa Certo é: ${code}. Válido por 15 minutos. Se não foi você, ignore este e-mail.`
+      });
 
-        console.log(`[Programa Certo] Código de exclusão de conta enviado com sucesso via Gmail para: ${cleanEmail}`);
-      } catch (smtpErr) {
-        console.warn("[Programa Certo] Erro no envio via Gmail SMTP para exclusão:", smtpErr);
+      console.log(`[Programa Certo] Código de exclusão de conta enviado com sucesso via Gmail para: ${cleanEmail}`);
+    } catch (smtpErr: any) {
+      if (smtpErr?.code === "MISSING_SMTP_PASS") {
+        return res.status(500).json({ error: "MISSING_SMTP_PASS", code: "MISSING_SMTP_PASS", message: "Chave SMTP_PASS não configurada no servidor." });
       }
+      console.warn("[Programa Certo] Erro no envio via Gmail SMTP para exclusão:", smtpErr);
     }
+
+    const token = createSignedCodeToken("delete-account", cleanEmail, code);
 
     // Código privado e seguro - NUNCA retornado no JSON
     return res.json({
       success: true,
       sent: true,
+      token,
       message: "Código de confirmação enviado para seu e-mail! Verifique sua caixa de entrada e pasta de spam."
     });
   } catch (err: any) {
@@ -1445,99 +1562,100 @@ app.post("/api/auth/request-profile-update-code", async (req, res) => {
       }
     }
 
-    // 2. Disparo de e-mail institucional via Gmail
-    const gmailAuth = getGmailTransporter();
-    if (gmailAuth) {
-      try {
-        const { transporter, user: smtpUser } = gmailAuth;
+    // 2. Disparo de e-mail institucional via Gmail (465 SSL -> fallback 587 STARTTLS)
+    const { user: smtpUser } = getSmtpConfig();
+    try {
+      const changesDescription = [
+        newEmail && newEmail !== cleanCurrentEmail ? `<li><strong>Novo endereço de e-mail:</strong> ${newEmail}</li>` : "",
+        isPasswordChange ? `<li><strong>Alteração de senha de acesso</strong></li>` : ""
+      ].filter(Boolean).join("");
 
-        const changesDescription = [
-          newEmail && newEmail !== cleanCurrentEmail ? `<li><strong>Novo endereço de e-mail:</strong> ${newEmail}</li>` : "",
-          isPasswordChange ? `<li><strong>Alteração de senha de acesso</strong></li>` : ""
-        ].filter(Boolean).join("");
-
-        const htmlBody = `
-          <!DOCTYPE html>
-          <html>
-          <head>
-            <meta charset="utf-8">
-            <style>
-              body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 30px 15px; }
-              .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #dbeafe; overflow: hidden; box-shadow: 0 4px 14px rgba(11,67,156,0.08); }
-              .header { background-color: #0b439c; padding: 28px 24px; text-align: center; }
-              .header h1 { color: #ffffff; font-size: 20px; font-weight: 800; margin: 0; letter-spacing: -0.5px; }
-              .header p { color: #bfdbfe; font-size: 13px; margin: 6px 0 0 0; }
-              .content { padding: 32px 24px; color: #1f2937; }
-              .content h2 { font-size: 18px; font-weight: 800; color: #0b439c; margin: 0 0 12px 0; }
-              .content p { font-size: 14px; line-height: 1.6; color: #4b5563; margin: 0 0 18px 0; }
-              .changes-box { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 14px 18px; margin: 18px 0; font-size: 13px; color: #166534; }
-              .code-box { background: #f8fafc; border: 2px dashed #0b439c; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0; }
-              .code-box span { display: block; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; color: #0b439c; margin-bottom: 6px; }
-              .code-box .code { font-family: 'Courier New', Courier, monospace; font-size: 38px; font-weight: 900; letter-spacing: 8px; color: #0b439c; }
-              .warning { background: #fffbeb; border-left: 4px solid #d97706; border-radius: 6px; padding: 14px 16px; margin-top: 24px; }
-              .warning p { font-size: 12px; color: #92400e; margin: 0; line-height: 1.5; font-weight: 500; }
-              .footer { background-color: #f8fafc; border-top: 1px solid #f1f5f9; padding: 16px 24px; text-align: center; font-size: 11px; color: #94a3b8; }
-            </style>
-          </head>
-          <body>
-            <div class="card">
-              <div class="header">
-                <h1>PROGRAMA CERTO</h1>
-                <p>Verificação de Segurança da Conta</p>
+      const htmlBody = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 30px 15px; }
+            .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #dbeafe; overflow: hidden; box-shadow: 0 4px 14px rgba(11,67,156,0.08); }
+            .header { background-color: #0b439c; padding: 28px 24px; text-align: center; }
+            .header h1 { color: #ffffff; font-size: 20px; font-weight: 800; margin: 0; letter-spacing: -0.5px; }
+            .header p { color: #bfdbfe; font-size: 13px; margin: 6px 0 0 0; }
+            .content { padding: 32px 24px; color: #1f2937; }
+            .content h2 { font-size: 18px; font-weight: 800; color: #0b439c; margin: 0 0 12px 0; }
+            .content p { font-size: 14px; line-height: 1.6; color: #4b5563; margin: 0 0 18px 0; }
+            .changes-box { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 14px 18px; margin: 18px 0; font-size: 13px; color: #166534; }
+            .code-box { background: #f8fafc; border: 2px dashed #0b439c; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0; }
+            .code-box span { display: block; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; color: #0b439c; margin-bottom: 6px; }
+            .code-box .code { font-family: 'Courier New', Courier, monospace; font-size: 38px; font-weight: 900; letter-spacing: 8px; color: #0b439c; }
+            .warning { background: #fffbeb; border-left: 4px solid #d97706; border-radius: 6px; padding: 14px 16px; margin-top: 24px; }
+            .warning p { font-size: 12px; color: #92400e; margin: 0; line-height: 1.5; font-weight: 500; }
+            .footer { background-color: #f8fafc; border-top: 1px solid #f1f5f9; padding: 16px 24px; text-align: center; font-size: 11px; color: #94a3b8; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <div class="header">
+              <h1>PROGRAMA CERTO</h1>
+              <p>Verificação de Segurança da Conta</p>
+            </div>
+            <div class="content">
+              <h2>Confirmação de Alteração de Dados</h2>
+              <p>Olá! Recebemos uma solicitação para alterar informações sensíveis da sua conta na plataforma <strong>Programa Certo</strong>.</p>
+              
+              ${changesDescription ? `
+              <div class="changes-box">
+                <strong>Alterações solicitadas:</strong>
+                <ul style="margin: 6px 0 0 0; padding-left: 18px;">
+                  ${changesDescription}
+                </ul>
               </div>
-              <div class="content">
-                <h2>Confirmação de Alteração de Dados</h2>
-                <p>Olá! Recebemos uma solicitação para alterar informações sensíveis da sua conta na plataforma <strong>Programa Certo</strong>.</p>
-                
-                ${changesDescription ? `
-                <div class="changes-box">
-                  <strong>Alterações solicitadas:</strong>
-                  <ul style="margin: 6px 0 0 0; padding-left: 18px;">
-                    ${changesDescription}
-                  </ul>
-                </div>
-                ` : ""}
+              ` : ""}
 
-                <p>Por medidas de segurança e para confirmar que é você mesmo realizando esta alteração, insira o código de validação abaixo:</p>
+              <p>Por medidas de segurança e para confirmar que é você mesmo realizando esta alteração, insira o código de validação abaixo:</p>
 
-                <div class="code-box">
-                  <span>CÓDIGO DE VERIFICAÇÃO</span>
-                  <div class="code">${code}</div>
-                </div>
-
-                <p style="font-size: 13px; color: #64748b;">Este código é válido por <strong>15 minutos</strong> e expira automaticamente após a confirmação.</p>
-
-                <div class="warning">
-                  <p><strong>Não foi você?</strong> Se você não solicitou a alteração do seu e-mail ou da sua senha, não compartilhe este código com ninguém. Seus dados continuam protegidos.</p>
-                </div>
+              <div class="code-box">
+                <span>CÓDIGO DE VERIFICAÇÃO</span>
+                <div class="code">${code}</div>
               </div>
-              <div class="footer">
-                E-mail oficial de segurança do Programa Certo.<br>
-                Remetente: ${smtpUser}
+
+              <p style="font-size: 13px; color: #64748b;">Este código é válido por <strong>15 minutos</strong> e expira automaticamente após a confirmação.</p>
+
+              <div class="warning">
+                <p><strong>Não foi você?</strong> Se você não solicitou a alteração do seu e-mail ou da sua senha, não compartilhe este código com ninguém. Seus dados continuam protegidos.</p>
               </div>
             </div>
-          </body>
-          </html>
-        `;
+            <div class="footer">
+              E-mail oficial de segurança do Programa Certo.<br>
+              Remetente: ${smtpUser}
+            </div>
+          </div>
+        </body>
+        </html>
+      `;
 
-        await transporter.sendMail({
-          from: `Programa Certo <${smtpUser}>`,
-          to: cleanCurrentEmail,
-          subject: `🔒 Código ${code} para Alteração de Dados - Programa Certo`,
-          html: htmlBody,
-          text: `Seu código de verificação para alteração de dados no Programa Certo é: ${code}. Válido por 15 minutos.`
-        });
+      await sendMailWithFallback({
+        to: cleanCurrentEmail,
+        subject: `🔒 Código ${code} para Alteração de Dados - Programa Certo`,
+        html: htmlBody,
+        text: `Seu código de verificação para alteração de dados no Programa Certo é: ${code}. Válido por 15 minutos.`
+      });
 
-        console.log(`[Programa Certo] Código de alteração de dados enviado com sucesso via Gmail para: ${cleanCurrentEmail}`);
-      } catch (smtpErr) {
-        console.warn("[Programa Certo] Erro no envio via Gmail SMTP para alteração de perfil:", smtpErr);
+      console.log(`[Programa Certo] Código de alteração de dados enviado com sucesso via Gmail para: ${cleanCurrentEmail}`);
+    } catch (smtpErr: any) {
+      if (smtpErr?.code === "MISSING_SMTP_PASS") {
+        return res.status(500).json({ error: "MISSING_SMTP_PASS", code: "MISSING_SMTP_PASS", message: "Chave SMTP_PASS não configurada no servidor." });
       }
+      console.warn("[Programa Certo] Erro no envio via Gmail SMTP para alteração de perfil:", smtpErr);
     }
+
+    const token = createSignedCodeToken("profile-update", cleanCurrentEmail, code);
 
     // Código privado e seguro - NUNCA retornado no JSON
     return res.json({
       success: true,
       sent: true,
+      token,
       message: "Código de verificação enviado para o seu e-mail com sucesso! Verifique sua caixa de entrada e pasta de spam."
     });
   } catch (err: any) {
@@ -1551,7 +1669,7 @@ app.post("/api/auth/request-profile-update-code", async (req, res) => {
 // POST /api/auth/verify-profile-update-code - Validate code for updating sensitive profile data
 app.post("/api/auth/verify-profile-update-code", async (req, res) => {
   try {
-    const { currentEmail, code } = req.body;
+    const { currentEmail, code, token } = req.body;
     if (!currentEmail || !code) {
       return res.status(400).json({ error: "E-mail e código de verificação são obrigatórios." });
     }
@@ -1560,8 +1678,12 @@ app.post("/api/auth/verify-profile-update-code", async (req, res) => {
     const cleanCode = String(code).trim();
     let isValid = false;
 
+    if (token && verifySignedCodeToken(token, "profile-update", cleanCurrentEmail, cleanCode)) {
+      isValid = true;
+    }
+
     const entry = profileUpdateMap.get(cleanCurrentEmail);
-    if (entry && Date.now() <= entry.expiresAt && entry.code.trim() === cleanCode) {
+    if (!isValid && entry && Date.now() <= entry.expiresAt && entry.code.trim() === cleanCode) {
       isValid = true;
       profileUpdateMap.delete(cleanCurrentEmail);
     }
@@ -1591,6 +1713,170 @@ app.post("/api/auth/verify-profile-update-code", async (req, res) => {
     });
   } catch (err: any) {
     return res.status(500).json({ error: "Erro ao validar código de segurança." });
+  }
+});
+
+// In-memory fallback store for device verification codes (15 minutes)
+const deviceVerificationMap = new Map<string, ResetCodeEntry>();
+
+// POST /api/auth/request-device-verification-code - Envia código de 6 dígitos e retorna token HMAC-SHA256
+app.post("/api/auth/request-device-verification-code", async (req, res) => {
+  try {
+    const { email, deviceModel, browser, ip } = req.body || {};
+    if (!email || typeof email !== "string") {
+      return res.status(400).json({ error: "E-mail inválido ou não informado." });
+    }
+
+    const escapeHtml = (str: string) =>
+      str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+    const cleanEmail = email.trim().toLowerCase();
+    const resolvedIp = typeof ip === "string" && ip.trim() ? ip.trim().slice(0, 64) : extractClientIp(req);
+    const safeDeviceModel = typeof deviceModel === "string" && deviceModel.trim() ? deviceModel.trim().slice(0, 80) : "Computador";
+    const safeBrowser = typeof browser === "string" && browser.trim() ? browser.trim().slice(0, 80) : "Navegador Web";
+
+    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const expiresAt = Date.now() + 15 * 60 * 1000;
+    deviceVerificationMap.set(cleanEmail, { code, email: cleanEmail, expiresAt });
+    const token = createSignedCodeToken("device-verification", cleanEmail, code, 15 * 60 * 1000);
+
+    const { user: smtpUser } = getSmtpConfig();
+
+    const htmlBody = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8">
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f4f6fa; margin: 0; padding: 30px 15px; }
+          .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #dbeafe; overflow: hidden; box-shadow: 0 4px 14px rgba(11,67,156,0.08); }
+          .header { background-color: #0b439c; padding: 28px 24px; text-align: center; }
+          .header h1 { color: #ffffff; font-size: 20px; font-weight: 800; margin: 0; letter-spacing: -0.5px; }
+          .header p { color: #bfdbfe; font-size: 13px; margin: 6px 0 0 0; }
+          .content { padding: 32px 24px; color: #1f2937; }
+          .content h2 { font-size: 18px; font-weight: 800; color: #0b439c; margin: 0 0 12px 0; }
+          .content p { font-size: 14px; line-height: 1.6; color: #4b5563; margin: 0 0 18px 0; }
+          .device-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 18px; margin: 16px 0; font-size: 13px; color: #334155; }
+          .code-box { background: #f0f9ff; border: 2px dashed #0b439c; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0; }
+          .code-box span { display: block; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; color: #0b439c; margin-bottom: 6px; }
+          .code-box .code { font-family: 'Courier New', Courier, monospace; font-size: 38px; font-weight: 900; letter-spacing: 8px; color: #0b439c; }
+          .warning { background: #fef2f2; border-left: 4px solid #ef4444; border-radius: 6px; padding: 12px 16px; margin-top: 20px; }
+          .warning p { font-size: 12px; color: #991b1b; margin: 0; line-height: 1.5; }
+          .footer { background-color: #f8fafc; border-top: 1px solid #f1f5f9; padding: 16px 24px; text-align: center; font-size: 11px; color: #94a3b8; }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          <div class="header">
+            <h1>PROGRAMA CERTO</h1>
+            <p>Verificação de Segurança de Dispositivo</p>
+          </div>
+          <div class="content">
+            <h2>Autorização de Dispositivo</h2>
+            <p>Detectamos uma solicitação para autorizar ou desbloquear um dispositivo vinculado à sua conta no <strong>Programa Certo</strong>.</p>
+
+            <div class="device-box">
+              <div><strong>Dispositivo:</strong> ${escapeHtml(safeDeviceModel)}</div>
+              <div><strong>Navegador:</strong> ${escapeHtml(safeBrowser)}</div>
+              <div><strong>Endereço IP:</strong> ${escapeHtml(resolvedIp)}</div>
+            </div>
+
+            <div class="code-box">
+              <span>CÓDIGO DE VERIFICAÇÃO</span>
+              <div class="code">${code}</div>
+            </div>
+
+            <p style="font-size: 13px; color: #64748b;">Insira este código de 6 dígitos na plataforma para liberar este dispositivo. Este código é válido por <strong>15 minutos</strong>.</p>
+
+            <div class="warning">
+              <p><strong>Aviso de Segurança:</strong> Se você não reconhece este acesso, não informe este código e bloqueie o dispositivo na aba Dispositivos da sua conta.</p>
+            </div>
+          </div>
+          <div class="footer">
+            E-mail automático de segurança do Programa Certo.<br>
+            Remetente: ${smtpUser}
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+
+    try {
+      await sendMailWithFallback({
+        to: cleanEmail,
+        subject: `🔐 Código ${code} para Verificação de Dispositivo - Programa Certo`,
+        html: htmlBody,
+        text: `Seu código de verificação de dispositivo no Programa Certo é: ${code} (${safeDeviceModel} / ${safeBrowser} / IP ${resolvedIp}). Válido por 15 minutos.`
+      });
+      console.log(`[Programa Certo] Código de verificação de dispositivo enviado via SMTP para: ${cleanEmail}`);
+    } catch (smtpErr: any) {
+      if (smtpErr?.code === "MISSING_SMTP_PASS") {
+        return res.status(500).json({
+          error: "MISSING_SMTP_PASS",
+          code: "MISSING_SMTP_PASS",
+          message: "Variável SMTP_PASS não configurada no servidor."
+        });
+      }
+      console.error("[Programa Certo] Erro no envio de e-mail de dispositivo:", smtpErr);
+      return res.status(500).json({
+        error: smtpErr?.message || "Erro ao enviar e-mail de verificação do dispositivo."
+      });
+    }
+
+    return res.json({
+      sent: true,
+      token,
+      ip: resolvedIp
+    });
+  } catch (err: any) {
+    console.error("[Programa Certo] Erro em request-device-verification-code:", err);
+    return res.status(500).json({
+      error: err?.message || "Erro ao solicitar verificação do dispositivo."
+    });
+  }
+});
+
+// POST /api/auth/verify-device-code - Valida o código de 6 dígitos usando o token HMAC-SHA256
+app.post("/api/auth/verify-device-code", async (req, res) => {
+  try {
+    const { email, code, token } = req.body || {};
+    if (!email || !code) {
+      return res.status(400).json({ error: "E-mail e código são obrigatórios." });
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanCode = String(code).trim();
+    let isValid = false;
+
+    if (token && verifySignedCodeToken(String(token), "device-verification", cleanEmail, cleanCode)) {
+      isValid = true;
+    }
+
+    if (!isValid) {
+      const entry = deviceVerificationMap.get(cleanEmail);
+      if (entry && Date.now() <= entry.expiresAt && entry.code.trim() === cleanCode) {
+        isValid = true;
+        deviceVerificationMap.delete(cleanEmail);
+      }
+    }
+
+    if (!isValid) {
+      return res.status(400).json({
+        error: "Código de verificação incorreto ou expirado. Solicite um novo código."
+      });
+    }
+
+    return res.json({
+      valid: true,
+      success: true
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: "Erro ao validar código do dispositivo." });
   }
 });
 

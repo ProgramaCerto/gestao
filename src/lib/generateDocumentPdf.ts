@@ -8,7 +8,75 @@ export interface DocContentBlock {
   type: "heading" | "paragraph" | "blank" | "pagebreak";
   text: string;
   isBold?: boolean;
+  isItalic?: boolean;
+  fontFamily?: "helvetica" | "times" | "courier";
+  fontSizePt?: number;
+  textColor?: [number, number, number];
   align?: "left" | "center" | "right" | "justify";
+}
+
+function mapCssFontToPdf(fontFamily?: string | null): "helvetica" | "times" | "courier" {
+  const f = (fontFamily || "").toLowerCase();
+  if (!f) return "helvetica";
+  if (f.includes("courier") || f.includes("mono") || f.includes("consolas")) return "courier";
+  if (f.includes("times") || f.includes("georgia") || (f.includes("serif") && !f.includes("sans-serif"))) {
+    return "times";
+  }
+  return "helvetica";
+}
+
+function parseCssFontSizeToPt(fontSizeStr?: string | null): number | undefined {
+  if (!fontSizeStr) return undefined;
+  const s = fontSizeStr.trim().toLowerCase();
+  const pxMatch = s.match(/^(\d+(?:\.\d+)?)px$/);
+  if (pxMatch) {
+    const px = parseFloat(pxMatch[1]);
+    return Math.min(34, Math.max(7, Math.round(px * 0.72 * 10) / 10));
+  }
+  const ptMatch = s.match(/^(\d+(?:\.\d+)?)pt$/);
+  if (ptMatch) {
+    const pt = parseFloat(ptMatch[1]);
+    return Math.min(34, Math.max(7, pt));
+  }
+  return undefined;
+}
+
+function parseLegacyFontTagSizeToPt(sizeAttr?: string | null): number | undefined {
+  const map: Record<string, number> = {
+    "1": 8,
+    "2": 10,
+    "3": 11.5,
+    "4": 13.5,
+    "5": 17,
+    "6": 21,
+    "7": 26,
+  };
+  if (!sizeAttr) return undefined;
+  return map[sizeAttr.trim()];
+}
+
+function parseCssColorToRgb(colorStr?: string | null): [number, number, number] | undefined {
+  if (!colorStr) return undefined;
+  const s = colorStr.trim().toLowerCase();
+  const hex6 = s.match(/^#([0-9a-f]{6})$/);
+  if (hex6) {
+    const n = parseInt(hex6[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const hex3 = s.match(/^#([0-9a-f]{3})$/);
+  if (hex3) {
+    const h = hex3[1];
+    return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+  }
+  const rgbMatch = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+  if (rgbMatch) {
+    return [
+      Math.min(255, Math.max(0, parseInt(rgbMatch[1], 10))),
+      Math.min(255, Math.max(0, parseInt(rgbMatch[2], 10))),
+      Math.min(255, Math.max(0, parseInt(rgbMatch[3], 10))),
+    ];
+  }
+  return undefined;
 }
 
 /**
@@ -43,16 +111,64 @@ export function parseDocContentBlocks(
     return blocks;
   }
 
-  // Se estiver no navegador, usa o DOM para parseamento perfeito
+  // Se estiver no navegador, usa o DOM para parseamento completo com estilos
   if (typeof document !== "undefined") {
     const div = document.createElement("div");
-    // Normaliza quebras manuais legadas \f
-    const normalized = content.split("\f").join('<div class="page-break"></div>');
+    const normalized = content
+      .split("<!-- PAGE_BREAK -->")
+      .join('<div class="page-break"></div>')
+      .split("\f")
+      .join('<div class="page-break"></div>');
     div.innerHTML = normalized;
 
     const blocks: DocContentBlock[] = [];
 
-    const walk = (node: Node) => {
+    const extractInlineStyleMeta = (el: HTMLElement) => {
+      let fontFamily = el.style.fontFamily ? mapCssFontToPdf(el.style.fontFamily) : undefined;
+      let fontSizePt = el.style.fontSize ? parseCssFontSizeToPt(el.style.fontSize) : undefined;
+      let textColor = el.style.color ? parseCssColorToRgb(el.style.color) : undefined;
+
+      let isBold =
+        el.style.fontWeight === "bold" ||
+        parseInt(el.style.fontWeight, 10) >= 600 ||
+        el.querySelector("b, strong") !== null;
+      let isItalic =
+        el.style.fontStyle === "italic" || el.querySelector("i, em") !== null;
+
+      if (!fontFamily) {
+        const fontEl = el.querySelector<HTMLElement>("[style*='font-family'], font[face]");
+        if (fontEl) {
+          fontFamily = mapCssFontToPdf(fontEl.style.fontFamily || fontEl.getAttribute("face"));
+        }
+      }
+
+      if (!fontSizePt) {
+        const sizeEl = el.querySelector<HTMLElement>("[style*='font-size'], font[size]");
+        if (sizeEl) {
+          fontSizePt =
+            parseCssFontSizeToPt(sizeEl.style.fontSize) ||
+            parseLegacyFontTagSizeToPt(sizeEl.getAttribute("size"));
+        }
+      }
+
+      if (!textColor) {
+        const colorEl = el.querySelector<HTMLElement>("[style*='color'], font[color]");
+        if (colorEl) {
+          textColor = parseCssColorToRgb(colorEl.style.color || colorEl.getAttribute("color"));
+        }
+      }
+
+      if (!isBold) {
+        const boldSpan = el.querySelector<HTMLElement>("[style*='font-weight']");
+        if (boldSpan && (boldSpan.style.fontWeight === "bold" || parseInt(boldSpan.style.fontWeight, 10) >= 600)) {
+          isBold = true;
+        }
+      }
+
+      return { fontFamily, fontSizePt, textColor, isBold, isItalic };
+    };
+
+    const walk = (node: Node, listCtx?: { ordered: boolean; counter: number }) => {
       if (node.nodeType === Node.COMMENT_NODE) {
         const commentTxt = (node.textContent || "").toLowerCase();
         if (commentTxt.includes("page_break") || commentTxt.includes("pagebreak")) {
@@ -76,47 +192,81 @@ export function parseDocContentBlocks(
           return;
         }
 
+        // Listas
+        if (tag === "ul" || tag === "ol") {
+          const ordered = tag === "ol";
+          const childCtx = { ordered, counter: 1 };
+          el.childNodes.forEach((child) => walk(child, childCtx));
+          return;
+        }
+
         // Título / Heading
-        if (tag === "h1" || tag === "h2" || tag === "h3" || el.classList.contains("doc-title")) {
-          const txt = (el.textContent || "").trim();
+        if (tag === "h1" || tag === "h2" || tag === "h3" || tag === "h4" || el.classList.contains("doc-title")) {
+          const txt = (el.textContent || "").replace(/\u00a0/g, " ").trim();
           if (txt) {
+            const meta = extractInlineStyleMeta(el);
             let align: any = defaultTitleAlign;
             if (el.style.textAlign) align = el.style.textAlign;
             blocks.push({
               type: "heading",
               text: txt,
               isBold: true,
+              isItalic: meta.isItalic,
+              fontFamily: meta.fontFamily,
+              fontSizePt: meta.fontSizePt,
+              textColor: meta.textColor,
               align,
             });
           }
           return;
         }
 
-        // Parágrafo ou bloco de texto
+        // Se for <div> container com filhos de bloco, percorre filhos ao invés de achatar tudo
+        if (
+          tag === "div" &&
+          el.querySelector("p, div, h1, h2, h3, h4, ul, ol, hr, blockquote, .page-break")
+        ) {
+          el.childNodes.forEach((child) => walk(child, listCtx));
+          return;
+        }
+
+        // Parágrafo, item de lista ou bloco de texto
         if (tag === "p" || tag === "div" || tag === "blockquote" || tag === "li") {
-          const innerTxt = el.textContent || "";
+          const innerTxt = (el.textContent || "").replace(/\u00a0/g, " ");
           if (!innerTxt.trim()) {
             blocks.push({ type: "blank", text: "" });
           } else {
+            const meta = extractInlineStyleMeta(el);
             let align: any = defaultContentAlign;
             if (el.style.textAlign) align = el.style.textAlign;
-            const isBold =
-              el.style.fontWeight === "bold" ||
-              parseInt(el.style.fontWeight, 10) >= 600 ||
-              el.querySelector("b, strong") !== null;
+
+            let prefix = "";
+            if (tag === "li" && listCtx) {
+              if (listCtx.ordered) {
+                prefix = `${listCtx.counter}. `;
+                listCtx.counter += 1;
+              } else {
+                prefix = "• ";
+              }
+            }
+
             blocks.push({
               type: "paragraph",
-              text: innerTxt.replace(/\u00a0/g, " "), // Converte &nbsp; em espaço normal
-              isBold,
-              align,
+              text: `${prefix}${innerTxt}`,
+              isBold: meta.isBold,
+              isItalic: meta.isItalic,
+              fontFamily: meta.fontFamily,
+              fontSizePt: meta.fontSizePt,
+              textColor: meta.textColor,
+              align: tag === "li" && !el.style.textAlign ? "left" : align,
             });
           }
           return;
         }
 
-        // Se for outro elemento de bloco ou container
+        // Outro elemento ou container inline
         if (el.childNodes.length > 0) {
-          el.childNodes.forEach(walk);
+          el.childNodes.forEach((child) => walk(child, listCtx));
           return;
         }
       }
@@ -133,24 +283,32 @@ export function parseDocContentBlocks(
       }
     };
 
-    div.childNodes.forEach(walk);
+    div.childNodes.forEach((n) => walk(n));
     return blocks;
   }
 
-  // Fallback seguro via regex caso sem DOM
+  // Fallback seguro via regex caso sem DOM (SSR / Node)
   const blocks: DocContentBlock[] = [];
-  const parts = content.split(/(<\/p>|<\/div>|<\/h[1-6]>|<br\s*[\/]?>)/gi);
-  for (const part of parts) {
-    const clean = part.replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").trim();
-    if (!clean) continue;
-    const isHeading = /<h[1-6]|class=["']doc-title["']/i.test(part);
-    blocks.push({
-      type: isHeading ? "heading" : "paragraph",
-      text: clean,
-      isBold: isHeading,
-      align: isHeading ? defaultTitleAlign : defaultContentAlign,
-    });
-  }
+  const normalizedFallback = content.split("<!-- PAGE_BREAK -->").join("\f");
+  const pages = normalizedFallback.split("\f");
+  pages.forEach((pageStr, idx) => {
+    if (idx > 0) {
+      blocks.push({ type: "pagebreak", text: "" });
+    }
+    const parts = pageStr.split(/(<\/p>|<\/div>|<\/h[1-6]>|<\/li>|<br\s*[\/]?>)/gi);
+    for (const part of parts) {
+      const clean = part.replace(/<[^>]+>/g, "").replace(/&nbsp;/gi, " ").trim();
+      if (!clean) continue;
+      const isHeading = /<h[1-6]|class=["'][^"']*doc-title/i.test(part);
+      blocks.push({
+        type: isHeading ? "heading" : "paragraph",
+        text: clean,
+        isBold: isHeading || /<(b|strong)\b/i.test(part),
+        isItalic: /<(i|em)\b/i.test(part),
+        align: isHeading ? defaultTitleAlign : defaultContentAlign,
+      });
+    }
+  });
   return blocks;
 }
 
@@ -168,19 +326,17 @@ export function buildDocumentPdfDoc(docItem: DocumentItem): any {
   });
 
   const pageWidth = doc.internal.pageSize.getWidth(); // 210mm
-  const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
   const margin = 18;
   const contentWidth = pageWidth - margin * 2; // 174mm
   const rightX = margin + contentWidth;
   const footerY = 278;
   const maxContentY = 270;
-  const lineHeight = 5.2;
 
   const now = new Date();
   const dataAtual = now.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" });
   const horaAtual = now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
-  const cleanTitle = (docItem.titulo || "Documento").trim() || "Documento";
+  const cleanTitle = (docItem.nome_documento || docItem.titulo || "Documento").trim() || "Documento";
 
   doc.setProperties({
     title: cleanTitle,
@@ -192,7 +348,7 @@ export function buildDocumentPdfDoc(docItem: DocumentItem): any {
 
   const pageNumbers: number[] = [1];
 
-  // 1. Cabeçalho Oficial Idêntico ao Atendimento
+  // 1. Cabeçalho Oficial
   const drawHeader = (pageIdx: number): number => {
     let curY = 18;
 
@@ -247,7 +403,7 @@ export function buildDocumentPdfDoc(docItem: DocumentItem): any {
 
   let y = drawHeader(1);
 
-  // 2. PARSEAMENTO E FORMATAÇÃO DO CONTEÚDO (SUPORTE NATIVO A CÓDIGO HTML COM TÍTULOS E ESPAÇAMENTOS)
+  // 2. Parseamento e formatação do conteúdo HTML / Legado
   let titleFontSize = 14;
   if (docItem.tamanho_titulo) {
     const parsed = parseInt(String(docItem.tamanho_titulo), 10);
@@ -259,9 +415,9 @@ export function buildDocumentPdfDoc(docItem: DocumentItem): any {
       titleFontSize = 17;
     }
   }
-  const titleLineHeight = Math.max(5.0, titleFontSize * 0.50);
+  const defaultTitleLineHeight = Math.max(5.0, titleFontSize * 0.5);
 
-  let contentFontSize = 10;
+  let contentFontSize = 10.5;
   if (docItem.tamanho_conteudo) {
     const parsed = parseInt(String(docItem.tamanho_conteudo), 10);
     if (!isNaN(parsed) && parsed > 0) {
@@ -272,35 +428,35 @@ export function buildDocumentPdfDoc(docItem: DocumentItem): any {
       contentFontSize = 12;
     }
   }
-  const contentLineHeight = Math.max(4.5, contentFontSize * 0.55);
+  const defaultContentLineHeight = Math.max(4.5, contentFontSize * 0.55);
 
-  const isAllBold = (docItem.estilo_conteudo || "").trim().toLowerCase() === "tudo" || (docItem.estilo_conteudo || "").trim().toLowerCase() === "todo";
-  const defaultFontStyle = isAllBold ? "bold" : "normal";
+  const isAllBold =
+    (docItem.estilo_conteudo || "").trim().toLowerCase() === "tudo" ||
+    (docItem.estilo_conteudo || "").trim().toLowerCase() === "todo";
 
   const hasAnySignature = Boolean(
     docItem.incluir_assinatura_programa_certo ||
-    docItem.incluir_assinatura_cordenacao ||
-    docItem.incluir_campo_assinatura_aluno ||
-    (docItem as any).incluir_assinatura_aluno
+      docItem.incluir_assinatura_cordenacao ||
+      docItem.incluir_campo_assinatura_aluno ||
+      (docItem as any).incluir_assinatura_aluno
   );
 
-  // Parseamento dos blocos de HTML / Texto do documento
-  const rawContent = docItem.conteudo ?? "";
+  const rawContent = docItem.conteudo_html ?? docItem.conteudo ?? "";
   const blocks = parseDocContentBlocks(
     rawContent,
     docItem.alinhamento_conteudo || "justify",
     docItem.alinhamento_titulo || "center"
   );
 
-  // Se o documento é puramente legado em texto plano (sem HTML e sem cabeçalhos próprios), desenha o título legado
+  // Documento legado sem HTML e sem cabeçalho explícito
   const isPureLegacy = !rawContent.includes("<") && blocks.every((b) => b.type !== "heading");
-  if (isPureLegacy && docItem.titulo && docItem.titulo.trim()) {
+  if (isPureLegacy && cleanTitle) {
     const titleFontStyle = docItem.estilo_titulo === "normal" ? "normal" : "bold";
     doc.setFontSize(titleFontSize);
     doc.setFont("helvetica", titleFontStyle);
     doc.setTextColor(24, 24, 27);
 
-    const legacyTitleLines: string[] = doc.splitTextToSize(docItem.titulo.toUpperCase(), contentWidth);
+    const legacyTitleLines: string[] = doc.splitTextToSize(cleanTitle.toUpperCase(), contentWidth);
     const titleAlign = docItem.alinhamento_titulo || "center";
 
     legacyTitleLines.forEach((tLine: string) => {
@@ -308,52 +464,60 @@ export function buildDocumentPdfDoc(docItem: DocumentItem): any {
       if (titleAlign === "left") titleX = margin;
       else if (titleAlign === "right") titleX = rightX;
       doc.text(tLine, titleX, y + 4, { align: titleAlign as any });
-      y += titleLineHeight;
+      y += defaultTitleLineHeight;
     });
     y += 12;
   }
 
-  // Renderização estruturada de cada bloco de texto e título no PDF (NUNCA exibe códigos HTML)
+  const getJsPdfFontStyle = (bold?: boolean, italic?: boolean) => {
+    if (bold && italic) return "bolditalic";
+    if (bold) return "bold";
+    if (italic) return "italic";
+    return "normal";
+  };
+
   for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
     const block = blocks[bIdx];
     const pageLimit = hasAnySignature ? maxContentY - 45 : maxContentY - 8;
 
-    // Quebra de página explícita (folha A4 seguinte)
     if (block.type === "pagebreak") {
       y = addNewDocPage();
       y += 6;
       continue;
     }
 
-    // Linha em branco / espaço intencional preservado
     if (block.type === "blank") {
-      if (y + contentLineHeight > pageLimit) {
+      if (y + defaultContentLineHeight > pageLimit) {
         y = addNewDocPage();
         y += 6;
       }
-      y += contentLineHeight;
+      y += defaultContentLineHeight;
       continue;
     }
 
-    // Título / Heading definido no documento
     if (block.type === "heading") {
-      doc.setFontSize(titleFontSize);
-      doc.setFont("helvetica", "bold");
-      doc.setTextColor(24, 24, 27);
+      const activeSize = block.fontSizePt || titleFontSize;
+      const activeLineH = Math.max(5.0, activeSize * 0.5);
+      const activeFont = block.fontFamily || "helvetica";
+      const activeStyle = getJsPdfFontStyle(true, block.isItalic);
+      const rgb = block.textColor || [24, 24, 27];
+
+      doc.setFontSize(activeSize);
+      doc.setFont(activeFont, activeStyle);
+      doc.setTextColor(rgb[0], rgb[1], rgb[2]);
 
       const hLines: string[] = doc.splitTextToSize(block.text.toUpperCase(), contentWidth);
       const hAlign = block.align || docItem.alinhamento_titulo || "center";
 
-      // Espaço antes do título se não estiver no topo da folha
       if (y > 35) y += 4;
 
       for (const hLine of hLines) {
-        if (y + titleLineHeight > pageLimit) {
+        if (y + activeLineH > pageLimit) {
           y = addNewDocPage();
           y += 6;
-          doc.setFontSize(titleFontSize);
-          doc.setFont("helvetica", "bold");
-          doc.setTextColor(24, 24, 27);
+          doc.setFontSize(activeSize);
+          doc.setFont(activeFont, activeStyle);
+          doc.setTextColor(rgb[0], rgb[1], rgb[2]);
         }
 
         let hX = pageWidth / 2;
@@ -361,29 +525,33 @@ export function buildDocumentPdfDoc(docItem: DocumentItem): any {
         else if (hAlign === "right") hX = rightX;
 
         doc.text(hLine, hX, y + 2, { align: hAlign as any });
-        y += titleLineHeight;
+        y += activeLineH;
       }
-      y += 6; // Espaço após o título
+      y += 6;
       continue;
     }
 
-    // Parágrafo de texto normal
     if (block.type === "paragraph") {
-      const pFontStyle = block.isBold || isAllBold ? "bold" : "normal";
-      doc.setFontSize(contentFontSize);
-      doc.setFont("helvetica", pFontStyle);
-      doc.setTextColor(39, 39, 42);
+      const activeSize = block.fontSizePt || contentFontSize;
+      const activeLineH = Math.max(4.5, activeSize * 0.55);
+      const activeFont = block.fontFamily || "helvetica";
+      const activeStyle = getJsPdfFontStyle(block.isBold || isAllBold, block.isItalic);
+      const rgb = block.textColor || [39, 39, 42];
+
+      doc.setFontSize(activeSize);
+      doc.setFont(activeFont, activeStyle);
+      doc.setTextColor(rgb[0], rgb[1], rgb[2]);
 
       const pLines: string[] = doc.splitTextToSize(block.text, contentWidth);
       const pAlign = block.align || docItem.alinhamento_conteudo || "justify";
 
       for (const pLine of pLines) {
-        if (y + contentLineHeight > pageLimit) {
+        if (y + activeLineH > pageLimit) {
           y = addNewDocPage();
           y += 6;
-          doc.setFontSize(contentFontSize);
-          doc.setFont("helvetica", pFontStyle);
-          doc.setTextColor(39, 39, 42);
+          doc.setFontSize(activeSize);
+          doc.setFont(activeFont, activeStyle);
+          doc.setTextColor(rgb[0], rgb[1], rgb[2]);
         }
 
         let pX = margin;
@@ -398,7 +566,7 @@ export function buildDocumentPdfDoc(docItem: DocumentItem): any {
         }
 
         doc.text(pLine, pX, y, { align: alignMode });
-        y += contentLineHeight;
+        y += activeLineH;
       }
       y += 2;
     }
@@ -611,7 +779,7 @@ export function getCleanDocFilename(title?: string): string {
 export function downloadDocumentPdf(docItem: DocumentItem): boolean {
   try {
     const doc = buildDocumentPdfDoc(docItem);
-    const cleanFilename = getCleanDocFilename(docItem.titulo);
+    const cleanFilename = getCleanDocFilename(docItem.nome_documento || docItem.titulo);
     doc.save(cleanFilename);
     return true;
   } catch (err) {
@@ -627,7 +795,7 @@ export function downloadDocumentPdf(docItem: DocumentItem): boolean {
 export async function openDocumentPdfInBrowser(docItem: DocumentItem) {
   try {
     const doc = buildDocumentPdfDoc(docItem);
-    const cleanFilename = getCleanDocFilename(docItem.titulo);
+    const cleanFilename = getCleanDocFilename(docItem.nome_documento || docItem.titulo);
 
     // Enviar para o endpoint oficial do servidor para servir na URL com o nome real
     try {
@@ -677,7 +845,7 @@ export async function openDocumentPdfInBrowser(docItem: DocumentItem) {
 export async function printDocumentInBrowser(docItem: DocumentItem) {
   try {
     const doc = buildDocumentPdfDoc(docItem);
-    const cleanFilename = getCleanDocFilename(docItem.titulo);
+    const cleanFilename = getCleanDocFilename(docItem.nome_documento || docItem.titulo);
 
     // Embutir instrução nativa de impressão automática no catálogo do PDF
     if (typeof (doc as any).autoPrint === "function") {
