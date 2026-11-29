@@ -21,6 +21,9 @@ import {
   Minus,
   Sparkles,
   Folder,
+  FolderPlus,
+  Check,
+  ChevronDown,
   Download,
   List,
   ListOrdered,
@@ -39,6 +42,7 @@ export interface GoogleDocsDocumentEditorProps {
   initialDoc: DocumentItem;
   allFolders: DocFolder[];
   onSave: (updatedDoc: DocumentItem, silent?: boolean) => Promise<void>;
+  onCreateFolder?: (folderName: string) => Promise<DocFolder | null>;
   onBack: () => void;
   onDelete?: (docId: string) => void;
 }
@@ -58,11 +62,47 @@ export const AVAILABLE_FONTS = [
 export const FONT_SIZE_PRESETS = [10, 11, 12, 14, 15, 16, 18, 20, 22, 24, 28, 32, 36, 42];
 
 export const TEXT_COLOR_SWATCHES = [
+  { label: "Preto Puro", value: "#000000" },
   { label: "Preto Padrão", value: "#18181b" },
-  { label: "Azul Institucional", value: "#0b439c" },
+  { label: "Cinza Escuro", value: "#3f3f46" },
   { label: "Cinza Grafite", value: "#475569" },
-  { label: "Vermelho", value: "#dc2626" },
+  { label: "Cinza Médio", value: "#94a3b8" },
+  { label: "Cinza Claro", value: "#cbd5e1" },
+
+  { label: "Azul Marinho", value: "#1e3a8a" },
+  { label: "Azul Institucional", value: "#0b439c" },
+  { label: "Azul Royal", value: "#2563eb" },
+  { label: "Azul Celeste", value: "#0284c7" },
+  { label: "Ciano", value: "#0891b2" },
+  { label: "Turquesa", value: "#0d9488" },
+
+  { label: "Verde Musgo", value: "#14532d" },
   { label: "Verde Escuro", value: "#15803d" },
+  { label: "Verde", value: "#16a34a" },
+  { label: "Esmeralda", value: "#059669" },
+  { label: "Lima", value: "#65a30d" },
+  { label: "Oliva", value: "#4d7c0f" },
+
+  { label: "Vinho", value: "#7f1d1d" },
+  { label: "Vermelho Escuro", value: "#b91c1c" },
+  { label: "Vermelho", value: "#dc2626" },
+  { label: "Coral", value: "#ef4444" },
+  { label: "Rosa Escuro", value: "#be185d" },
+  { label: "Rosa", value: "#ec4899" },
+
+  { label: "Marrom", value: "#78350f" },
+  { label: "Laranja Escuro", value: "#c2410c" },
+  { label: "Laranja", value: "#ea580c" },
+  { label: "Âmbar", value: "#d97706" },
+  { label: "Dourado", value: "#ca8a04" },
+  { label: "Amarelo", value: "#eab308" },
+
+  { label: "Índigo", value: "#4338ca" },
+  { label: "Roxo Escuro", value: "#5b21b6" },
+  { label: "Roxo", value: "#7c3aed" },
+  { label: "Violeta", value: "#9333ea" },
+  { label: "Magenta", value: "#c026d3" },
+  { label: "Terracota", value: "#9a3412" },
 ];
 
 /**
@@ -239,6 +279,7 @@ export function GoogleDocsDocumentEditor({
   initialDoc,
   allFolders,
   onSave,
+  onCreateFolder,
   onBack,
   onDelete,
 }: GoogleDocsDocumentEditorProps) {
@@ -247,6 +288,11 @@ export function GoogleDocsDocumentEditor({
     initialDoc.nome_documento || initialDoc.titulo || "Novo Documento"
   );
   const [docPastaId, setDocPastaId] = useState<string | null>(initialDoc.pasta_id || null);
+  const [localFolders, setLocalFolders] = useState<DocFolder[]>(allFolders);
+
+  useEffect(() => {
+    setLocalFolders(allFolders);
+  }, [allFolders]);
 
   // 2. Páginas em HTML
   const [pagesHtml, setPagesHtml] = useState<string[]>(() =>
@@ -325,6 +371,10 @@ export function GoogleDocsDocumentEditor({
   // 6. Popovers
   const [isSignaturesPanelOpen, setIsSignaturesPanelOpen] = useState(false);
   const [isColorMenuOpen, setIsColorMenuOpen] = useState(false);
+  const [isFolderMenuOpen, setIsFolderMenuOpen] = useState(false);
+  const [isCreatingFolderInline, setIsCreatingFolderInline] = useState(false);
+  const [newFolderNameInput, setNewFolderNameInput] = useState("");
+  const [isCreatingFolderLoading, setIsCreatingFolderLoading] = useState(false);
 
   // 7. Status de salvamento e feedback
   const [isSaving, setIsSaving] = useState(false);
@@ -574,15 +624,70 @@ export function GoogleDocsDocumentEditor({
     syncSelectionToolbarState();
   };
 
-  // Executa comando padrão de edição (bold, italic, underline, strikeThrough, lists, undo, redo, removeFormat)
+  // Executa comando padrão de edição (bold, italic, underline, strikeThrough, lists, undo, redo, removeFormat, foreColor)
   const runEditorCommand = (command: string, value?: string) => {
-    const { container, pIdx } = ensureEditableFocusAndSelection();
+    const { container, pIdx, hasSelection } = ensureEditableFocusAndSelection();
     if (!container) return;
-    document.execCommand(command, false, value);
-    if (command === "foreColor") {
-      normalizeFontTagsToSpans(container);
+    if (command === "foreColor" && value) {
+      try {
+        document.execCommand("styleWithCSS", false, "true");
+      } catch {}
+      document.execCommand(command, false, value);
+      if (container.querySelector("font")) {
+        normalizeFontTagsToSpans(container);
+      }
+      if (!hasSelection) {
+        const sel = window.getSelection();
+        let blockEl = sel?.anchorNode?.parentElement;
+        while (blockEl && blockEl !== container && !["P", "H1", "H2", "H3", "H4", "LI", "DIV"].includes(blockEl.tagName)) {
+          blockEl = blockEl.parentElement;
+        }
+        if (blockEl && blockEl !== container && !(blockEl.textContent || "").trim()) {
+          blockEl.style.color = value;
+        }
+      }
+      setActiveFormats((prev) => ({ ...prev, color: value }));
+    } else {
+      document.execCommand(command, false, value);
     }
     syncPageAfterCommand(pIdx, container);
+  };
+
+  // Criar nova pasta inline a partir da caixinha de seleção de pasta
+  const handleConfirmCreateFolderInline = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const nomeLimpo = newFolderNameInput.trim();
+    if (!nomeLimpo || isCreatingFolderLoading) return;
+
+    setIsCreatingFolderLoading(true);
+    try {
+      let created: DocFolder | null = null;
+      if (onCreateFolder) {
+        created = await onCreateFolder(nomeLimpo);
+      }
+      if (!created) {
+        created = {
+          id: String(Date.now()),
+          nome: nomeLimpo,
+          nome_pasta: nomeLimpo,
+          criado_em: new Date().toISOString(),
+        };
+      }
+      setLocalFolders((prev) => {
+        const exists = prev.some((f) => String(f.id) === String(created!.id));
+        return exists ? prev : [created!, ...prev];
+      });
+      setDocPastaId(String(created.id));
+      setNewFolderNameInput("");
+      setIsCreatingFolderInline(false);
+      setIsFolderMenuOpen(false);
+      showToast(`Pasta "${created.nome}" criada e selecionada!`, 2500);
+    } catch (err) {
+      console.error("Erro ao criar pasta inline:", err);
+      showToast("Não foi possível criar a pasta.", 3000);
+    } finally {
+      setIsCreatingFolderLoading(false);
+    }
   };
 
   // Alterar fonte ("Mais Letras")
@@ -879,21 +984,166 @@ export function GoogleDocsDocumentEditor({
                 title="Nome oficial do documento (permanente, não muda ao formatar títulos no texto)"
               />
 
-              <div className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 hover:bg-slate-200/80 rounded-xl border border-slate-200 text-xs font-semibold shrink-0 transition-colors">
-                <Folder className="w-3.5 h-3.5 text-[#0b439c] shrink-0" />
-                <select
-                  value={docPastaId || ""}
-                  onChange={(e) => setDocPastaId(e.target.value || null)}
-                  className="bg-transparent border-0 outline-none text-slate-700 text-xs font-bold cursor-pointer pr-1"
+              {/* Seletor de Pasta Customizado (Caixinha com criação inline) */}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsFolderMenuOpen((prev) => !prev);
+                    setIsCreatingFolderInline(false);
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200/80 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 shrink-0 transition-colors cursor-pointer"
                   title="Pasta onde este documento está alocado"
                 >
-                  <option value="">Sem pasta</option>
-                  {allFolders.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.nome}
-                    </option>
-                  ))}
-                </select>
+                  <Folder className="w-3.5 h-3.5 text-[#0b439c] shrink-0" />
+                  <span className="max-w-[140px] truncate">
+                    {docPastaId
+                      ? localFolders.find((f) => String(f.id) === String(docPastaId))?.nome || "Pasta selecionada"
+                      : "Sem pasta"}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                </button>
+
+                {isFolderMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => {
+                        setIsFolderMenuOpen(false);
+                        setIsCreatingFolderInline(false);
+                      }}
+                    />
+                    <div className="absolute left-0 top-full mt-1.5 w-72 sm:w-80 bg-white border border-slate-200 rounded-2xl shadow-2xl z-50 overflow-hidden">
+                      <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-slate-600">
+                          Pasta do Documento
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsFolderMenuOpen(false);
+                            setIsCreatingFolderInline(false);
+                          }}
+                          className="p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                        {/* Opção Sem pasta */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDocPastaId(null);
+                            setIsFolderMenuOpen(false);
+                            setIsCreatingFolderInline(false);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center justify-between cursor-pointer transition-colors"
+                        >
+                          <span>Sem pasta</span>
+                          {!docPastaId && <Check className="w-4 h-4 text-[#0b439c]" />}
+                        </button>
+
+                        {/* Lista de pastas existentes */}
+                        {localFolders.map((f) => {
+                          const isSelected = String(docPastaId) === String(f.id);
+                          return (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => {
+                                setDocPastaId(String(f.id));
+                                setIsFolderMenuOpen(false);
+                                setIsCreatingFolderInline(false);
+                              }}
+                              className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-slate-800 hover:bg-blue-50/70 flex items-center justify-between cursor-pointer transition-colors"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Folder className="w-3.5 h-3.5 text-[#0b439c] shrink-0" />
+                                <span className="truncate">{f.nome}</span>
+                              </div>
+                              {isSelected && <Check className="w-4 h-4 text-[#0b439c] shrink-0" />}
+                            </button>
+                          );
+                        })}
+
+                        {/* Mensagem quando não há nenhuma pasta */}
+                        {localFolders.length === 0 && !isCreatingFolderInline && (
+                          <div className="p-3.5 bg-blue-50/50">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsCreatingFolderInline(true);
+                                setNewFolderNameInput("");
+                              }}
+                              className="w-full p-2.5 rounded-xl bg-white hover:bg-blue-50 border border-blue-200 text-left text-xs font-bold text-[#0b439c] flex items-center gap-2 cursor-pointer transition-colors shadow-2xs"
+                            >
+                              <FolderPlus className="w-4 h-4 shrink-0" />
+                              <span>Você não tem nenhuma pasta, quer criar uma?</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Ação de Criar nova pasta (quando já existem pastas) ou Formulário inline */}
+                      {isCreatingFolderInline ? (
+                        <form
+                          onSubmit={handleConfirmCreateFolderInline}
+                          className="p-3 bg-slate-50 border-t border-slate-200 space-y-2"
+                        >
+                          <label className="block text-[11px] font-bold text-slate-700">
+                            Nome da nova pasta
+                          </label>
+                          <input
+                            type="text"
+                            autoFocus
+                            value={newFolderNameInput}
+                            onChange={(e) => setNewFolderNameInput(e.target.value)}
+                            placeholder="Digite o nome da pasta..."
+                            className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-medium text-slate-900 outline-none focus:border-[#0b439c] focus:ring-2 focus:ring-blue-500/20"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsCreatingFolderInline(false);
+                                setNewFolderNameInput("");
+                              }}
+                              className="px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-200 rounded-lg cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={!newFolderNameInput.trim() || isCreatingFolderLoading}
+                              className="px-3 py-1 bg-[#0b439c] hover:bg-blue-800 text-white rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              {isCreatingFolderLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>Criar Pasta</span>
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        localFolders.length > 0 && (
+                          <div className="p-2.5 bg-slate-50 border-t border-slate-200">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsCreatingFolderInline(true);
+                                setNewFolderNameInput("");
+                              }}
+                              className="w-full px-3 py-2 bg-[#0b439c] hover:bg-blue-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                            >
+                              <FolderPlus className="w-3.5 h-3.5" />
+                              <span>Criar nova pasta</span>
+                            </button>
+                          </div>
+                        )
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1139,21 +1389,51 @@ export function GoogleDocsDocumentEditor({
                 {isColorMenuOpen && (
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setIsColorMenuOpen(false)} />
-                    <div className="absolute left-0 top-full mt-1.5 bg-white border border-slate-200 rounded-xl shadow-xl p-2 z-50 flex items-center gap-1.5">
-                      {TEXT_COLOR_SWATCHES.map((swatch) => (
-                        <button
-                          key={swatch.value}
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            runEditorCommand("foreColor", swatch.value);
-                            setIsColorMenuOpen(false);
-                          }}
-                          title={swatch.label}
-                          className="w-6 h-6 rounded-full border border-slate-300 hover:scale-110 transition-transform cursor-pointer"
-                          style={{ backgroundColor: swatch.value }}
+                    <div className="absolute left-0 top-full mt-1.5 w-64 bg-white border border-slate-200 rounded-2xl shadow-2xl p-3 z-50 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-slate-600">
+                          Cores do Texto
+                        </span>
+                        <span
+                          className="w-4 h-4 rounded-full border border-slate-300"
+                          style={{ backgroundColor: activeFormats.color }}
                         />
-                      ))}
+                      </div>
+
+                      <div className="grid grid-cols-6 gap-2">
+                        {TEXT_COLOR_SWATCHES.map((swatch) => (
+                          <button
+                            key={swatch.value}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              runEditorCommand("foreColor", swatch.value);
+                              setIsColorMenuOpen(false);
+                            }}
+                            title={swatch.label}
+                            className="w-7 h-7 rounded-full border border-slate-300 hover:scale-110 transition-transform cursor-pointer shadow-2xs"
+                            style={{ backgroundColor: swatch.value }}
+                          />
+                        ))}
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-600">
+                          Cor personalizada:
+                        </span>
+                        <label className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-200 cursor-pointer text-[11px] font-bold text-slate-700">
+                          <input
+                            type="color"
+                            value={activeFormats.color.startsWith("#") ? activeFormats.color : "#0b439c"}
+                            onChange={(e) => {
+                              runEditorCommand("foreColor", e.target.value);
+                            }}
+                            className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer"
+                            title="Escolher qualquer cor personalizada"
+                          />
+                          <span>Escolher</span>
+                        </label>
+                      </div>
                     </div>
                   </>
                 )}

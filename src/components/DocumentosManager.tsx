@@ -1572,6 +1572,59 @@ export function DocumentosManager({
     }
   };
 
+  // Criar pasta diretamente a partir do seletor de pasta dentro do editor Google Docs
+  const handleCreateFolderInline = async (folderName: string): Promise<DocFolder | null> => {
+    const nomeLimpo = folderName.trim();
+    if (!nomeLimpo) return null;
+
+    const now = new Date().toISOString();
+    let newFolderId = String(Date.now());
+
+    try {
+      if (supabaseGeral && isSupabaseConfigured) {
+        const folderPayload: any = {
+          id: newFolderId,
+          nome: nomeLimpo,
+          matricula_usuario: effectiveMatricula || null,
+          criado_em: now,
+        };
+
+        const { data: inserted, error: folderErr } = await supabaseGeral
+          .from("pastas")
+          .insert(folderPayload)
+          .select()
+          .single();
+
+        if (!folderErr && inserted?.id) {
+          newFolderId = String(inserted.id);
+        } else if (folderErr) {
+          console.error("Erro ao criar pasta no Supabase:", folderErr);
+        }
+      }
+
+      const newFolder: DocFolder = {
+        id: newFolderId,
+        matricula_usuario: effectiveMatricula || undefined,
+        nome: nomeLimpo,
+        nome_pasta: nomeLimpo,
+        criado_em: now,
+      };
+
+      setFolders((prev) => {
+        const updated = [newFolder, ...prev];
+        try {
+          localStorage.setItem(STORAGE_KEY_FOLDERS, JSON.stringify(updated));
+        } catch {}
+        return updated;
+      });
+
+      return newFolder;
+    } catch (err) {
+      console.error("Erro ao criar pasta inline:", err);
+      return null;
+    }
+  };
+
   // Salvar Documento no Supabase + Local (nova tabela geral.documentos)
   const handleSaveDocument = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2477,6 +2530,7 @@ export function DocumentosManager({
               initialDoc={docToEdit}
               allFolders={folders}
               onSave={handleSaveGoogleDocsDoc}
+              onCreateFolder={handleCreateFolderInline}
               onBack={() => {
                 if (typeof window !== "undefined" && window.opener && !window.opener.closed) {
                   window.close();
