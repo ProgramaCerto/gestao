@@ -40,7 +40,7 @@ import {
   Download,
   Edit3
 } from "lucide-react";
-import { supabase, isSupabaseConfigured } from "../lib/supabase";
+import { supabaseGeral, isSupabaseConfigured } from "../lib/supabase";
 import { LOGO_PROGRAMA_CERTO_BASE64 } from "../lib/logoBase64";
 import { openDocumentPdfInBrowser, printDocumentInBrowser, downloadDocumentPdf } from "../lib/generateDocumentPdf";
 import { GoogleDocsDocumentEditor } from "./GoogleDocsDocumentEditor";
@@ -105,6 +105,13 @@ export function cleanDbPastaId(val: any): string | null {
   const s = String(val).trim();
   if (s === "" || s === "null" || s === "undefined" || s === "none") return null;
   return s;
+}
+
+export function toDbPastaIdNumber(val: any): number | null {
+  const s = cleanDbPastaId(val);
+  if (!s) return null;
+  const n = Number(s.replace(/^f_/, ""));
+  return !isNaN(n) && n > 0 ? n : null;
 }
 
 export interface FormattedA4Page {
@@ -1007,15 +1014,15 @@ export function DocumentosManager({
     }
   };
 
-  // Carregar dados reais do Supabase (tabelas: pastas e documentos)
+  // Carregar dados reais do Supabase (schema geral: pastas e documentos)
   const fetchSupabaseData = useCallback(async () => {
-    if (!supabase || !isSupabaseConfigured) return;
+    if (!supabaseGeral || !isSupabaseConfigured) return;
 
     try {
       setIsLoading(true);
 
-      // 1. Buscar Pastas da API Central (projeto principal / usuarios)
-      const { data: dbFolders, error: foldersErr } = await supabase
+      // 1. Buscar Pastas da tabela geral.pastas
+      const { data: dbFolders, error: foldersErr } = await supabaseGeral
         .from("pastas")
         .select("*")
         .order("criado_em", { ascending: false });
@@ -1037,8 +1044,8 @@ export function DocumentosManager({
         } catch {}
       }
 
-      // 2. Buscar Documentos da API Central (projeto principal / usuarios)
-      const { data: dbDocs, error: docsErr } = await supabase
+      // 2. Buscar Documentos da tabela geral.documentos
+      const { data: dbDocs, error: docsErr } = await supabaseGeral
         .from("documentos")
         .select("*")
         .order("criado_em", { ascending: false });
@@ -1223,7 +1230,7 @@ export function DocumentosManager({
 
   // Carregar documento diretamente do Supabase se acessado via link direto
   useEffect(() => {
-    if (!editingDocId || !supabase || !isSupabaseConfigured) return;
+    if (!editingDocId || !supabaseGeral || !isSupabaseConfigured) return;
     const exists = documents.some((d) => String(d.id) === String(editingDocId));
     if (exists) return;
 
@@ -1232,7 +1239,7 @@ export function DocumentosManager({
       try {
         setIsLoading(true);
         const isNum = !isNaN(Number(editingDocId)) && Number(editingDocId) > 0;
-        let query = supabase.from("documentos").select("*");
+        let query = supabaseGeral.from("documentos").select("*");
         if (isNum) {
           query = query.eq("id", Number(editingDocId));
         } else {
@@ -1359,13 +1366,14 @@ export function DocumentosManager({
     setIsLoading(true);
     const now = new Date().toISOString();
     const safePastaId = cleanDbPastaId(currentFolderId);
+    const dbPastaId = toDbPastaIdNumber(safePastaId);
 
     const initialPayload: any = {
       titulo: "Novo Documento",
       tamanho_titulo: "18",
       estilo_titulo: "negrito",
       alinhamento_titulo: "center",
-      pasta_id: safePastaId,
+      pasta_id: dbPastaId,
       conteudo: "<p><br></p>",
       tamanho_conteudo: "16",
       alinhamento_conteudo: "justify",
@@ -1383,9 +1391,9 @@ export function DocumentosManager({
 
     let realDocId = `doc_${Date.now()}`;
 
-    if (supabase && isSupabaseConfigured) {
+    if (supabaseGeral && isSupabaseConfigured) {
       try {
-        const { data: inserted, error: insertErr } = await supabase
+        const { data: inserted, error: insertErr } = await supabaseGeral
           .from("documentos")
           .insert(initialPayload)
           .select()
@@ -1456,36 +1464,27 @@ export function DocumentosManager({
 
     setIsSaving(true);
     const now = new Date().toISOString();
-    let newFolderId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `f_${Date.now()}`;
+    let newFolderId = String(Date.now());
 
     try {
-      if (supabase && isSupabaseConfigured) {
-        let inserted: any = null;
+      if (supabaseGeral && isSupabaseConfigured) {
+        const folderPayload: any = {
+          id: newFolderId,
+          nome: nomeLimpo,
+          matricula_usuario: currentUserId || null,
+          criado_em: now,
+        };
 
-        if (currentUserId) {
-          const resMat = await supabase
-            .from("pastas")
-            .insert({ nome: nomeLimpo, matricula_usuario: currentUserId })
-            .select()
-            .single();
-          if (!resMat.error && resMat.data) {
-            inserted = resMat.data;
-          }
-        }
+        const { data: inserted, error: folderErr } = await supabaseGeral
+          .from("pastas")
+          .insert(folderPayload)
+          .select()
+          .single();
 
-        if (!inserted) {
-          const resFallback = await supabase
-            .from("pastas")
-            .insert({ nome: nomeLimpo })
-            .select()
-            .single();
-          if (!resFallback.error && resFallback.data) {
-            inserted = resFallback.data;
-          }
-        }
-
-        if (inserted?.id) {
+        if (!folderErr && inserted?.id) {
           newFolderId = String(inserted.id);
+        } else if (folderErr) {
+          console.error("Erro ao criar pasta no Supabase:", folderErr);
         }
       }
 
@@ -1523,48 +1522,37 @@ export function DocumentosManager({
     const now = new Date().toISOString();
 
     const safePastaId = cleanDbPastaId(docPastaId);
+    const dbPastaId = toDbPastaIdNumber(safePastaId);
     let finalDocId = editingDocId;
 
     try {
       if (editingDocId) {
         // Atualizar no Supabase
-        if (supabase && isSupabaseConfigured) {
+        if (supabaseGeral && isSupabaseConfigured) {
           const updatePayload: any = {
             titulo: docTitulo.trim(),
-            tamanho_titulo: docTamanhoTitulo,
+            tamanho_titulo: String(docTamanhoTitulo),
             estilo_titulo: docEstiloTitulo,
             alinhamento_titulo: docAlinhamentoTitulo,
-            pasta_id: safePastaId,
+            pasta_id: dbPastaId,
             conteudo: docConteudo.trim(),
-            tamanho_conteudo: docTamanhoConteudo,
+            tamanho_conteudo: String(docTamanhoConteudo),
             alinhamento_conteudo: docAlinhamentoConteudo,
             estilo_conteudo: docEstiloConteudo.trim(),
             incluir_assinatura_programa_certo: incluirAssinaturaProgramaCerto,
             incluir_assinatura_cordenacao: incluirAssinaturaCordenacao,
             incluir_assinatura_aluno: incluirCampoAssinaturaAluno,
-            incluir_campo_assinatura_aluno: incluirCampoAssinaturaAluno,
             atualizado_em: now,
           };
 
           const isNumericId = !isNaN(Number(editingDocId)) && Number(editingDocId) > 0;
-          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(editingDocId);
           let updateOk = false;
 
           if (isNumericId) {
-            const { data: updatedRows, error: updateErr } = await supabase
+            const { data: updatedRows, error: updateErr } = await supabaseGeral
               .from("documentos")
               .update(updatePayload)
               .eq("id", Number(editingDocId))
-              .select();
-
-            if (!updateErr && updatedRows && updatedRows.length > 0) {
-              updateOk = true;
-            }
-          } else if (isUuid) {
-            const { data: updatedRows, error: updateErr } = await supabase
-              .from("documentos")
-              .update(updatePayload)
-              .eq("id", editingDocId)
               .select();
 
             if (!updateErr && updatedRows && updatedRows.length > 0) {
@@ -1575,7 +1563,7 @@ export function DocumentosManager({
           if (!updateOk) {
             if (currentUserId) updatePayload.matricula_usuario = currentUserId;
             updatePayload.status = "emitido";
-            const { data: inserted, error: insertErr } = await supabase
+            const { data: inserted, error: insertErr } = await supabaseGeral
               .from("documentos")
               .insert(updatePayload)
               .select()
@@ -1616,30 +1604,29 @@ export function DocumentosManager({
         } catch {}
       } else {
         // Inserir no Supabase
-        let newDocId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `doc_${Date.now()}`;
+        let newDocId = `doc_${Date.now()}`;
         
-        if (supabase && isSupabaseConfigured) {
+        if (supabaseGeral && isSupabaseConfigured) {
           const payloadDoc: any = {
             titulo: docTitulo.trim(),
-            tamanho_titulo: docTamanhoTitulo,
+            tamanho_titulo: String(docTamanhoTitulo),
             estilo_titulo: docEstiloTitulo,
             alinhamento_titulo: docAlinhamentoTitulo,
-            pasta_id: safePastaId,
+            pasta_id: dbPastaId,
             conteudo: docConteudo.trim(),
-            tamanho_conteudo: docTamanhoConteudo,
+            tamanho_conteudo: String(docTamanhoConteudo),
             alinhamento_conteudo: docAlinhamentoConteudo,
             estilo_conteudo: docEstiloConteudo.trim(),
             incluir_assinatura_programa_certo: incluirAssinaturaProgramaCerto,
             incluir_assinatura_cordenacao: incluirAssinaturaCordenacao,
             incluir_assinatura_aluno: incluirCampoAssinaturaAluno,
-            incluir_campo_assinatura_aluno: incluirCampoAssinaturaAluno,
             status: "emitido",
           };
           if (currentUserId) {
             payloadDoc.matricula_usuario = currentUserId;
           }
 
-          const { data: inserted, error: insertErr } = await supabase
+          const { data: inserted, error: insertErr } = await supabaseGeral
             .from("documentos")
             .insert(payloadDoc)
             .select()
@@ -1697,36 +1684,27 @@ export function DocumentosManager({
 
     setIsSaving(true);
     const now = new Date().toISOString();
-    let newFolderId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `f_${Date.now()}`;
+    let newFolderId = String(Date.now());
 
     try {
-      if (supabase && isSupabaseConfigured) {
-        let inserted: any = null;
+      if (supabaseGeral && isSupabaseConfigured) {
+        const folderPayload: any = {
+          id: newFolderId,
+          nome: newFolderName.trim(),
+          matricula_usuario: currentUserId || null,
+          criado_em: now,
+        };
 
-        if (currentUserId) {
-          const resMat = await supabase
-            .from("pastas")
-            .insert({ nome: newFolderName.trim(), matricula_usuario: currentUserId })
-            .select()
-            .single();
-          if (!resMat.error && resMat.data) {
-            inserted = resMat.data;
-          }
-        }
+        const { data: inserted, error: folderErr } = await supabaseGeral
+          .from("pastas")
+          .insert(folderPayload)
+          .select()
+          .single();
 
-        if (!inserted) {
-          const resFallback = await supabase
-            .from("pastas")
-            .insert({ nome: newFolderName.trim() })
-            .select()
-            .single();
-          if (!resFallback.error && resFallback.data) {
-            inserted = resFallback.data;
-          }
-        }
-
-        if (inserted?.id) {
+        if (!folderErr && inserted?.id) {
           newFolderId = String(inserted.id);
+        } else if (folderErr) {
+          console.error("Erro ao salvar pasta no Supabase:", folderErr);
         }
       }
 
@@ -1785,33 +1763,34 @@ export function DocumentosManager({
     setIsSaving(true);
     const now = new Date().toISOString();
     const safePastaId = cleanDbPastaId(updatedDoc.pasta_id);
+    const dbPastaId = toDbPastaIdNumber(safePastaId);
     let finalDocId = updatedDoc.id;
 
     try {
-      if (supabase && isSupabaseConfigured) {
+      if (supabaseGeral && isSupabaseConfigured) {
         const payload: any = {
           titulo: updatedDoc.titulo,
-          tamanho_titulo: updatedDoc.tamanho_titulo,
+          tamanho_titulo: String(updatedDoc.tamanho_titulo || 18),
           estilo_titulo: updatedDoc.estilo_titulo,
           alinhamento_titulo: updatedDoc.alinhamento_titulo,
-          pasta_id: safePastaId,
+          pasta_id: dbPastaId,
           conteudo: updatedDoc.conteudo, // Preserva exatamente todos os enters e quebras
-          tamanho_conteudo: updatedDoc.tamanho_conteudo,
+          tamanho_conteudo: String(updatedDoc.tamanho_conteudo || 16),
           alinhamento_conteudo: updatedDoc.alinhamento_conteudo,
           estilo_conteudo: updatedDoc.estilo_conteudo,
           incluir_assinatura_programa_certo: updatedDoc.incluir_assinatura_programa_certo,
           incluir_assinatura_cordenacao: updatedDoc.incluir_assinatura_cordenacao,
-          incluir_assinatura_aluno: updatedDoc.incluir_campo_assinatura_aluno,
-          incluir_campo_assinatura_aluno: updatedDoc.incluir_campo_assinatura_aluno,
+          incluir_assinatura_aluno: updatedDoc.incluir_assinatura_aluno !== undefined
+            ? updatedDoc.incluir_assinatura_aluno
+            : updatedDoc.incluir_campo_assinatura_aluno,
           atualizado_em: now,
         };
 
         const isNumericId = !isNaN(Number(updatedDoc.id)) && Number(updatedDoc.id) > 0;
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(updatedDoc.id);
         let updateOk = false;
 
         if (isNumericId) {
-          const { data: updatedRows, error: updateErr } = await supabase
+          const { data: updatedRows, error: updateErr } = await supabaseGeral
             .from("documentos")
             .update(payload)
             .eq("id", Number(updatedDoc.id))
@@ -1822,24 +1801,12 @@ export function DocumentosManager({
           } else if (updateErr) {
             console.warn("Aviso ao atualizar documento numérico no banco:", updateErr);
           }
-        } else if (isUuid) {
-          const { data: updatedRows, error: updateErr } = await supabase
-            .from("documentos")
-            .update(payload)
-            .eq("id", updatedDoc.id)
-            .select();
-
-          if (!updateErr && updatedRows && updatedRows.length > 0) {
-            updateOk = true;
-          } else if (updateErr) {
-            console.warn("Aviso ao atualizar documento UUID no banco:", updateErr);
-          }
         }
 
         if (!updateOk) {
           if (currentUserId) payload.matricula_usuario = currentUserId;
           payload.status = updatedDoc.status || "emitido";
-          const { data: inserted, error: insertErr } = await supabase
+          const { data: inserted, error: insertErr } = await supabaseGeral
             .from("documentos")
             .insert(payload)
             .select()
@@ -1899,15 +1866,15 @@ export function DocumentosManager({
     for (const d of toDuplicate) {
       let duplicateId = `doc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
-      if (supabase && isSupabaseConfigured) {
+      if (supabaseGeral && isSupabaseConfigured) {
         const payload: any = {
           titulo: `${d.titulo} (Cópia)`,
-          tamanho_titulo: d.tamanho_titulo || 18,
+          tamanho_titulo: String(d.tamanho_titulo || 18),
           estilo_titulo: d.estilo_titulo || "negrito",
           alinhamento_titulo: d.alinhamento_titulo || "center",
-          pasta_id: d.pasta_id || null,
+          pasta_id: toDbPastaIdNumber(d.pasta_id),
           conteudo: d.conteudo,
-          tamanho_conteudo: d.tamanho_conteudo || 16,
+          tamanho_conteudo: String(d.tamanho_conteudo || 16),
           alinhamento_conteudo: d.alinhamento_conteudo || "justify",
           estilo_conteudo: d.estilo_conteudo || "",
           incluir_assinatura_programa_certo: d.incluir_assinatura_programa_certo,
@@ -1915,14 +1882,15 @@ export function DocumentosManager({
           incluir_assinatura_aluno: (d as any).incluir_assinatura_aluno !== undefined ? (d as any).incluir_assinatura_aluno : d.incluir_campo_assinatura_aluno,
           status: d.status,
         };
+        if (currentUserId) payload.matricula_usuario = currentUserId;
 
-        const { data: inserted } = await supabase
+        const { data: inserted } = await supabaseGeral
           .from("documentos")
           .insert(payload)
           .select()
           .single();
 
-        if (inserted?.id) duplicateId = inserted.id;
+        if (inserted?.id) duplicateId = String(inserted.id);
       }
 
       const copyDoc: DocumentItem = {
@@ -1951,12 +1919,14 @@ export function DocumentosManager({
   const handleMoveSelected = async () => {
     if (selectedDocIds.length === 0) return;
     const now = new Date().toISOString();
+    const dbTargetPasta = toDbPastaIdNumber(targetMoveFolder);
+    const numericIds = selectedDocIds.map(Number).filter(n => !isNaN(n) && n > 0);
 
-    if (supabase && isSupabaseConfigured) {
-      await supabase
+    if (supabaseGeral && isSupabaseConfigured && numericIds.length > 0) {
+      await supabaseGeral
         .from("documentos")
-        .update({ pasta_id: targetMoveFolder || null, atualizado_em: now })
-        .in("id", selectedDocIds);
+        .update({ pasta_id: dbTargetPasta, atualizado_em: now })
+        .in("id", numericIds);
     }
 
     const updated = documents.map((d) => {
@@ -1981,9 +1951,10 @@ export function DocumentosManager({
   const confirmDelete = async () => {
     if (deleteConfirmation.type === "document" && deleteConfirmation.targetId) {
       const docId = deleteConfirmation.targetId;
+      const numDocId = Number(docId);
 
-      if (supabase && isSupabaseConfigured) {
-        await supabase.from("documentos").delete().eq("id", docId);
+      if (supabaseGeral && isSupabaseConfigured && !isNaN(numDocId) && numDocId > 0) {
+        await supabaseGeral.from("documentos").delete().eq("id", numDocId);
       }
 
       const updated = documents.filter((d) => d.id !== docId);
@@ -1998,8 +1969,9 @@ export function DocumentosManager({
         scrollToTop();
       }
     } else if (deleteConfirmation.type === "multiple") {
-      if (supabase && isSupabaseConfigured) {
-        await supabase.from("documentos").delete().in("id", selectedDocIds);
+      const numericIds = selectedDocIds.map(Number).filter(n => !isNaN(n) && n > 0);
+      if (supabaseGeral && isSupabaseConfigured && numericIds.length > 0) {
+        await supabaseGeral.from("documentos").delete().in("id", numericIds);
       }
 
       const updated = documents.filter((d) => !selectedDocIds.includes(d.id));
@@ -2011,15 +1983,18 @@ export function DocumentosManager({
       setSelectedDocIds([]);
     } else if (deleteConfirmation.type === "folder" && deleteConfirmation.targetId) {
       const fId = deleteConfirmation.targetId;
+      const dbPastaNum = toDbPastaIdNumber(fId);
 
-      if (supabase && isSupabaseConfigured) {
+      if (supabaseGeral && isSupabaseConfigured) {
         // Ao excluir pasta, documentos com essa pasta_id ficam pasta_id: null
-        await supabase.from("documentos").update({ pasta_id: null }).eq("pasta_id", fId);
-        await supabase.from("pastas").delete().eq("id", fId);
+        if (dbPastaNum !== null) {
+          await supabaseGeral.from("documentos").update({ pasta_id: null }).eq("pasta_id", dbPastaNum);
+        }
+        await supabaseGeral.from("pastas").delete().eq("id", fId);
       }
 
       const updatedFolders = folders.filter((f) => f.id !== fId);
-      const updatedDocs = documents.map((d) => (d.pasta_id === fId ? { ...d, pasta_id: null } : d));
+      const updatedDocs = documents.map((d) => (isSameFolder(d.pasta_id, fId) ? { ...d, pasta_id: null } : d));
 
       setFolders(updatedFolders);
       setDocuments(updatedDocs);
@@ -2071,11 +2046,12 @@ export function DocumentosManager({
     setIsRenaming(true);
     const updatedTitle = renameNewTitle.trim();
     try {
-      if (supabase && isSupabaseConfigured) {
-        const { error } = await supabase
+      const numDocId = Number(renameModalDoc.id);
+      if (supabaseGeral && isSupabaseConfigured && !isNaN(numDocId) && numDocId > 0) {
+        const { error } = await supabaseGeral
           .from("documentos")
           .update({ titulo: updatedTitle, atualizado_em: new Date().toISOString() })
-          .eq("id", renameModalDoc.id);
+          .eq("id", numDocId);
         if (error) throw error;
       }
 

@@ -29,7 +29,7 @@ import {
   GraduationCap
 } from "lucide-react";
 import { CodeProject, ProjectFile, Trilha } from "../types";
-import { supabase, isSupabaseConfigured } from "../lib/supabase";
+import { supabase, supabaseGeral, supabaseEstudio, isSupabaseConfigured } from "../lib/supabase";
 
 const INITIAL_PROJECTS: CodeProject[] = [
   {
@@ -365,16 +365,16 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     }
   }, [projects]);
 
-  // Load projects and project progress from Supabase if configured
+  // Load projects and project code files from Supabase (schema: estudio) if configured
   useEffect(() => {
     async function loadSupabaseProjects() {
-      if (!isSupabaseConfigured || !supabase) return;
+      if (!isSupabaseConfigured || !supabase || !supabaseEstudio) return;
       try {
         const { data: authUser } = await supabase.auth.getUser();
         let currentUserId = authUser?.user?.id || "";
         const currentUserEmail = authUser?.user?.email || "";
-        if (currentUserEmail) {
-          const { data: uRow } = await supabase
+        if (currentUserEmail && supabaseGeral) {
+          const { data: uRow } = await supabaseGeral
             .from("usuarios")
             .select("matricula")
             .ilike("email", currentUserEmail)
@@ -385,31 +385,64 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           }
         }
 
-        let queryProjetos = supabase.from("projetos_cursos").select("*");
-        const { data: dbProjetos, error: projErr } = await queryProjetos;
+        const { data: dbProjetos, error: projErr } = await supabaseEstudio
+          .from("projetos")
+          .select("*")
+          .order("criado_em", { ascending: false });
+
+        const { data: dbCodigos } = await supabaseEstudio
+          .from("codigo_projetos")
+          .select("*");
 
         const loaded: CodeProject[] = [];
+        const pMap: any = {};
 
         if (!projErr && dbProjetos && dbProjetos.length > 0) {
           for (const p of dbProjetos) {
             const strId = String(p.id);
             if (!loaded.some(lp => lp.id === strId)) {
-              const defaultFiles: ProjectFile[] = [
-                { name: "index.html", language: "html", content: `<!DOCTYPE html>\n<html>\n<body>\n  <h1>${p.nome_do_projeto}</h1>\n</body>\n</html>` },
-                { name: "style.css", language: "css", content: "body { font-family: sans-serif; }" }
-              ];
+              const projFiles: ProjectFile[] = Array.isArray(dbCodigos)
+                ? dbCodigos
+                    .filter((c: any) => String(c.id_projeto) === strId)
+                    .map((c: any) => {
+                      const rawLang = String(c.tipo_linguagem || "").toLowerCase();
+                      const lang: "html" | "css" | "js" =
+                        rawLang.includes("css") ? "css" : rawLang.includes("js") || rawLang.includes("javascript") ? "js" : "html";
+                      return {
+                        name: c.nome_codigo || "index.html",
+                        language: lang,
+                        content: c.codigo || ""
+                      };
+                    })
+                : [];
+
+              const defaultFiles: ProjectFile[] = projFiles.length > 0
+                ? projFiles
+                : [
+                    { name: "index.html", language: "html", content: `<!DOCTYPE html>\n<html>\n<body>\n  <h1>${p.nome_projeto || "Projeto"}</h1>\n</body>\n</html>` },
+                    { name: "style.css", language: "css", content: "body { font-family: sans-serif; }" }
+                  ];
 
               loaded.push({
                 id: strId,
-                title: p.nome_do_projeto,
-                description: p.descricao || "Projeto prático.",
-                courseTag: "PROJETO PRÁTICO",
-                activeFileName: "index.html",
-                createdAt: p.data_criacao ? String(p.data_criacao).split("T")[0] : new Date().toISOString().split("T")[0],
-                updatedAt: p.data_atualizacao ? String(p.data_atualizacao).split("T")[0] : new Date().toISOString().split("T")[0],
-                id_trilha: p.id_trilha !== undefined && p.id_trilha !== null ? String(p.id_trilha) : null,
+                title: p.nome_projeto || "Projeto sem nome",
+                description: p.nome_repositorio ? `Repositório: ${p.nome_repositorio}` : "Projeto prático.",
+                courseTag: p.id_curso ? `CURSO #${p.id_curso}` : "ESTÚDIO PC",
+                activeFileName: defaultFiles[0]?.name || "index.html",
+                createdAt: p.criado_em ? String(p.criado_em).split("T")[0] : new Date().toISOString().split("T")[0],
+                updatedAt: p.criado_em ? String(p.criado_em).split("T")[0] : new Date().toISOString().split("T")[0],
+                id_trilha: null,
                 files: defaultFiles
               });
+
+              pMap[strId] = {
+                id: strId,
+                id_do_projeto: strId,
+                matricula_usuario: String(p.matricula_usuario || currentUserId || ""),
+                id_do_usuario: String(p.matricula_usuario || currentUserId || ""),
+                status: p.status || "Em andamento",
+                id_epc: strId
+              };
             }
           }
         }
@@ -418,46 +451,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         if (loaded.length > 0) {
           setActiveProjectId(loaded[0].id);
         }
-
-        // Load project progress from 'projeto_progresso' (using matricula_usuario, fallback to id_do_usuario / 'projetos_progresso')
-        let queryProg = supabase.from("projeto_progresso").select("*");
-        if (currentUserId) {
-          queryProg = queryProg.eq("matricula_usuario", currentUserId);
-        }
-        let { data: dbProg, error: progErr } = await queryProg;
-        if (progErr || !dbProg || dbProg.length === 0) {
-          let fallbackQuery1 = supabase.from("projeto_progresso").select("*");
-          if (currentUserId) {
-            fallbackQuery1 = fallbackQuery1.eq("id_do_usuario", currentUserId);
-          }
-          const fb1 = await fallbackQuery1;
-          if (!fb1.error && fb1.data && fb1.data.length > 0) {
-            dbProg = fb1.data;
-          } else {
-            let fallbackQuery2 = supabase.from("projetos_progresso").select("*");
-            if (currentUserId) {
-              fallbackQuery2 = fallbackQuery2.eq("matricula_usuario", currentUserId);
-            }
-            const fb2 = await fallbackQuery2;
-            dbProg = fb2.data;
-          }
-        }
-
-        if (dbProg && dbProg.length > 0) {
-          const pMap: any = {};
-          dbProg.forEach((item: any) => {
-            if (item.id_do_projeto) {
-              const matVal = String(item.matricula_usuario || item.id_do_usuario || "");
-              pMap[String(item.id_do_projeto)] = {
-                id: String(item.id),
-                id_do_projeto: String(item.id_do_projeto),
-                matricula_usuario: matVal,
-                id_do_usuario: matVal,
-                status: item.status || "Não iniciado",
-                id_epc: item.id_epc || item.link_do_projeto || ""
-              };
-            }
-          });
+        if (Object.keys(pMap).length > 0) {
           setProjectProgress(pMap);
         }
       } catch (err) {
@@ -496,49 +490,17 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     return matchesSearch && matchesStatus;
   });
 
-  // Helper to safely write progress to 'projeto_progresso' (using matricula_usuario)
-  const upsertProjectProgressDb = async (projId: string, statusVal: string, epcVal?: string | null) => {
-    if (!isSupabaseConfigured || !supabase) return;
+  // Helper to update project status in estudio.projetos
+  const upsertProjectProgressDb = async (projId: string, statusVal: string, _epcVal?: string | null) => {
+    if (!isSupabaseConfigured || !supabaseEstudio) return;
     try {
-      const numId = parseInt(projId, 10) || projId;
-      const { data: authUser } = await supabase.auth.getUser();
-      let uMat = authUser?.user?.id || null;
-      const uEmail = authUser?.user?.email || "";
-      if (uEmail) {
-        const { data: uRow } = await supabase
-          .from("usuarios")
-          .select("matricula")
-          .ilike("email", uEmail)
-          .limit(1)
-          .maybeSingle();
-        if (uRow?.matricula) {
-          uMat = String(uRow.matricula);
-        }
-      }
-
-      // Atualizar ou inserir em 'projetos_progresso' (Tabela 7)
       const projIdStr = String(projId);
-      let queryProg = supabase.from("projetos_progresso").select("id").eq("id_projeto", projIdStr);
-      if (uMat) queryProg = queryProg.eq("matricula_usuario", uMat);
-      const { data: existingProg, error: pErr } = await queryProg.limit(1).maybeSingle();
-
-      if (!pErr) {
-        if (existingProg) {
-          await supabase.from("projetos_progresso").update({
-            status: statusVal,
-            ...(uMat ? { matricula_usuario: uMat } : {})
-          }).eq("id", existingProg.id);
-        } else {
-          await supabase.from("projetos_progresso").insert({
-            id_projeto: projIdStr,
-            matricula_usuario: uMat || null,
-            status: statusVal
-          });
-        }
-        return;
-      }
+      await supabaseEstudio
+        .from("projetos")
+        .update({ status: statusVal })
+        .eq("id", projIdStr);
     } catch (err) {
-      console.error("Erro ao atualizar progresso do projeto:", err);
+      console.error("Erro ao atualizar status do projeto:", err);
     }
   };
 
@@ -735,13 +697,13 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     const defaultHtml = `<!DOCTYPE html>\n<html lang="pt-BR">\n<head>\n  <meta charset="UTF-8">\n  <title>${title}</title>\n  <link rel="stylesheet" href="style.css">\n</head>\n<body>\n  <h1>${title}</h1>\n  <p>Comece a programar aqui!</p>\n</body>\n</html>`;
     const defaultCss = `/* Estilos para ${title} */\nbody {\n  font-family: system-ui, sans-serif;\n  padding: 2rem;\n  background: #0f172a;\n  color: #fff;\n}`;
 
-    if (isSupabaseConfigured && supabase) {
+    if (isSupabaseConfigured && supabase && supabaseEstudio) {
       try {
         const { data: authUser } = await supabase.auth.getUser();
         let uMat: string | null = authUser?.user?.id || null;
         const uEmail = authUser?.user?.email || "";
-        if (uEmail) {
-          const { data: uRow } = await supabase
+        if (uEmail && supabaseGeral) {
+          const { data: uRow } = await supabaseGeral
             .from("usuarios")
             .select("matricula")
             .ilike("email", uEmail)
@@ -752,19 +714,32 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           }
         }
 
-        await supabase
+        await supabaseEstudio
           .from("projetos")
           .insert({
             id: newId,
             nome_projeto: title,
-            matricula_usuario: uMat
+            matricula_usuario: uMat,
+            id_curso: null,
+            status: "Em andamento"
           });
 
-        await supabase.from("projetos_progresso").insert({
-          id_projeto: newId,
-          matricula_usuario: uMat,
-          status: "Não iniciado"
-        });
+        await supabaseEstudio.from("codigo_projetos").insert([
+          {
+            id: `cod-${Date.now()}-html`,
+            id_projeto: newId,
+            nome_codigo: "index.html",
+            tipo_linguagem: "html",
+            codigo: defaultHtml
+          },
+          {
+            id: `cod-${Date.now()}-css`,
+            id_projeto: newId,
+            nome_codigo: "style.css",
+            tipo_linguagem: "css",
+            codigo: defaultCss
+          }
+        ]);
       } catch (err) {
         console.error("Erro ao criar projeto no Supabase:", err);
       }
@@ -804,11 +779,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   // Delete Project
   const handleDeleteProject = async (projId: string) => {
     if (confirm("Tem certeza que deseja excluir este projeto? Esta ação não pode ser desfeita.")) {
-      if (isSupabaseConfigured && supabase) {
+      if (isSupabaseConfigured && supabaseEstudio) {
         try {
-          await supabase.from("projeto_progresso").delete().eq("id_do_projeto", projId);
-          await supabase.from("projetos_progresso").delete().eq("id_do_projeto", projId);
-          await supabase.from("projetos_cursos").delete().eq("id", projId);
+          await supabaseEstudio.from("codigo_projetos").delete().eq("id_projeto", projId);
+          await supabaseEstudio.from("pastas").delete().eq("id_projeto", projId);
+          await supabaseEstudio.from("projetos").delete().eq("id", projId);
         } catch (err) {
           console.error("Erro ao deletar projeto do Supabase:", err);
         }

@@ -22,7 +22,7 @@ import {
   UserPlus,
   AlertCircle
 } from "lucide-react";
-import { supabase, isSupabaseConfigured } from "../lib/supabase";
+import { supabaseGeral, isSupabaseConfigured } from "../lib/supabase";
 import { scrollToTop } from "../lib/scrollHelper";
 
 export interface NotificacaoItem {
@@ -106,10 +106,10 @@ export const NotificacoesManager: React.FC<NotificacoesManagerProps> = ({
 
   // Carregar notificações do Supabase
   const loadNotificacoes = useCallback(async () => {
-    if (!isSupabaseConfigured || !supabase) return;
+    if (!isSupabaseConfigured || !supabaseGeral) return;
     setIsLoading(true);
     try {
-      const { data, error } = await supabase
+      const { data, error } = await supabaseGeral
         .from("notificacoes")
         .select("*")
         .order("criado_em", { ascending: false });
@@ -381,10 +381,10 @@ export const NotificacoesManager: React.FC<NotificacoesManagerProps> = ({
           tipo: finalTipo
         };
 
-        if (supabase && isSupabaseConfigured) {
+        if (supabaseGeral && isSupabaseConfigured) {
           const numId = parseInt(String(editingNotifId), 10);
           if (!isNaN(numId)) {
-            const { error } = await supabase
+            const { error } = await supabaseGeral
               .from("notificacoes")
               .update(payload)
               .eq("id", numId);
@@ -406,8 +406,8 @@ export const NotificacoesManager: React.FC<NotificacoesManagerProps> = ({
         };
 
         let createdId = `NOTIF-${Date.now()}`;
-        if (supabase && isSupabaseConfigured) {
-          const { data: inserted, error } = await supabase
+        if (supabaseGeral && isSupabaseConfigured) {
+          const { data: inserted, error } = await supabaseGeral
             .from("notificacoes")
             .insert([dbPayload])
             .select()
@@ -448,14 +448,14 @@ export const NotificacoesManager: React.FC<NotificacoesManagerProps> = ({
 
   // Excluir Notificação
   const handleConfirmDelete = async (id: string) => {
-    if (!supabase || !isSupabaseConfigured) {
+    if (!supabaseGeral || !isSupabaseConfigured) {
       setNotificacoes((prev) => prev.filter((n) => n.id !== id));
       setDeleteId(null);
       return;
     }
     setIsDeleting(true);
     try {
-      const { error } = await supabase.from("notificacoes").delete().eq("id", id);
+      const { error } = await supabaseGeral.from("notificacoes").delete().eq("id", id);
       if (!error) {
         setNotificacoes((prev) => prev.filter((n) => n.id !== id));
       }

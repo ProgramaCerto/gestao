@@ -19,7 +19,7 @@ import {
   Send,
   ArrowLeft
 } from "lucide-react";
-import { supabase, isSupabaseConfigured } from "../lib/supabase";
+import { supabaseGeral, isSupabaseConfigured } from "../lib/supabase";
 import { scrollToTop } from "../lib/scrollHelper";
 
 export interface OcorrenciaItem {
@@ -58,10 +58,10 @@ export const OcorrenciasManager: React.FC<OcorrenciasManagerProps> = ({
 
   // Carregar ocorrências do Supabase
   const loadOcorrencias = useCallback(async () => {
-    if (!isSupabaseConfigured || !supabase) return;
+    if (!isSupabaseConfigured || !supabaseGeral) return;
     setIsLoading(true);
     try {
-      const { data, error } = await supabase
+      const { data, error } = await supabaseGeral
         .from("ocorrencias")
         .select("*")
         .order("data_hora", { ascending: false });
@@ -98,9 +98,9 @@ export const OcorrenciasManager: React.FC<OcorrenciasManagerProps> = ({
 
   // Atualizar status da ocorrência no Supabase
   const handleUpdateStatus = async (id: string, newStatus: string) => {
-    if (!supabase) return;
+    if (!supabaseGeral) return;
     try {
-      const { error } = await supabase
+      const { error } = await supabaseGeral
         .from("ocorrencias")
         .update({ status: newStatus })
         .eq("id", id);
@@ -128,9 +128,9 @@ export const OcorrenciasManager: React.FC<OcorrenciasManagerProps> = ({
   // Excluir ocorrência
   const handleDeleteOcorrencia = async (id: string) => {
     if (!confirm("Tem certeza que deseja excluir este registro de ocorrência?")) return;
-    if (!supabase) return;
+    if (!supabaseGeral) return;
     try {
-      const { error } = await supabase.from("ocorrencias").delete().eq("id", id);
+      const { error } = await supabaseGeral.from("ocorrencias").delete().eq("id", id);
       if (!error) {
         setOcorrencias((prev) => prev.filter((o) => o.id !== id));
         if (selectedOcorrencia?.id === id) {

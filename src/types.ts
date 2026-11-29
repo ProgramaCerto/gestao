@@ -8,7 +8,8 @@ export interface QuizQuestion {
 export interface ParteAula {
   id: number;
   id_do_curso: number;
-  id_aula: number;
+  id_da_aula: number;
+  id_aula?: number;
   numero_da_parte: number;
   nome_da_parte: string;
   conteudo?: string | null;
@@ -23,8 +24,11 @@ export interface ParteAula {
 export interface AulaCurso {
   id: number;
   id_do_curso: number;
-  titulo_aula: string;
-  ordem: number;
+  titulo_da_aula: string;
+  numero_da_aula: number;
+  titulo_aula?: string;
+  numero_aula?: number;
+  ordem?: number;
   posicao_apos_aula?: number | null;
   partes?: ParteAula[];
 }

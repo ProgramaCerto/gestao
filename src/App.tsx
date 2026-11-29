@@ -93,8 +93,8 @@ import {
 import { motion, AnimatePresence } from "motion/react";
 import { Course, CourseModule, Lesson, StudentStats, ChatMessage, QuizQuestion, Trilha, AulaCurso, ParteAula, ParteAulaConcluida } from "./types";
 import { parseMarkdown, slugifyCourse, slugifyLesson, slugify } from "./utils";
-import { supabase, isSupabaseConfigured } from "./lib/supabase";
-import { supabaseAtendimento, isSupabaseAtendimentoConfigured } from "./lib/supabaseAtendimento";
+import { supabase, supabaseGeral, supabaseEstudio, supabaseAssinaturas, isSupabaseConfigured } from "./lib/supabase";
+import { supabaseAtendimento, supabaseAtendimentoGeral, isSupabaseAtendimentoConfigured } from "./lib/supabaseAtendimento";
 import { scramblePassword, descramblePassword, passwordsMatch } from "./lib/passwordCipher";
 import { User as SupabaseUser } from "@supabase/supabase-js";
 import { scrollToTop as scrollHelperScrollToTop } from "./lib/scrollHelper";
@@ -697,13 +697,13 @@ export default function App() {
   const [adminSavingResponse, setAdminSavingResponse] = useState(false);
   const [adminRespondError, setAdminRespondError] = useState<string | null>(null);
 
-  // Cliente dedicado para o projeto separado de Central de Atendimento (com fallback gracioso)
+  // Cliente dedicado para Central de Atendimento (schema: geral)
   const getAtendimentoClient = useCallback(() => {
-    if (supabaseAtendimento && isSupabaseAtendimentoConfigured) {
-      return supabaseAtendimento;
+    if (supabaseAtendimentoGeral && isSupabaseAtendimentoConfigured) {
+      return supabaseAtendimentoGeral;
     }
-    if (supabase && isSupabaseConfigured) {
-      return supabase;
+    if (supabaseGeral && isSupabaseConfigured) {
+      return supabaseGeral;
     }
     return null;
   }, []);
@@ -723,12 +723,12 @@ export default function App() {
             .select("*")
             .order("criado_em", { ascending: false });
           if (!error && Array.isArray(data)) {
-            // Resolver emails e matrículas da tabela usuarios para garantir que o solicitante tenha nome, email e matrícula
+            // Resolver emails e matrículas da tabela geral.usuarios para garantir que o solicitante tenha nome, email e matrícula
             const emailMap = new Map<string, string>();
             const matriculaMap = new Map<string, string>();
             try {
-              if (supabase) {
-                const { data: dbUsers } = await supabase
+              if (supabaseGeral) {
+                const { data: dbUsers } = await supabaseGeral
                   .from("usuarios")
                   .select("*");
                 if (dbUsers && Array.isArray(dbUsers)) {
@@ -870,22 +870,7 @@ export default function App() {
         }
       }
 
-      // 2. Fallback: consultar por id_do_usuario se não encontrou por matricula_usuario
-      if (!matchedRow && targetId) {
-        const { data, error } = await client
-          .from("atendimentos")
-          .select("*")
-          .eq("id_do_usuario", targetId)
-          .eq("tipo", "Bloqueio de Conta")
-          .order("criado_em", { ascending: false })
-          .limit(1);
-
-        if (!error && Array.isArray(data) && data.length > 0) {
-          matchedRow = data[0];
-        }
-      }
-
-      // 3. Se não encontrou e houver nome do usuário, consultar por nome e tipo "Bloqueio de Conta"
+      // 2. Se não encontrou e houver nome do usuário, consultar por nome e tipo "Bloqueio de Conta"
       if (!matchedRow && targetName) {
         const { data, error } = await client
           .from("atendimentos")
@@ -1053,8 +1038,8 @@ export default function App() {
       }
     }
 
-    // 2. Se for apelação de bloqueio e admin marcou para desbloquear (usando as colunas reais da tabela usuarios: matricula, acesso, motivo)
-    if (shouldUnblock && targetTicket && supabase) {
+    // 2. Se for apelação de bloqueio e admin marcou para desbloquear (tabela geral.usuarios: matricula, acesso, motivo_do_bloqueio)
+    if (shouldUnblock && targetTicket && supabaseGeral) {
       const rawUserMatOrId = targetTicket.matricula_usuario || targetTicket.user_id || targetTicket.id_do_usuario || "";
       const rawUserEmail = targetTicket.email?.toLowerCase().trim() || "";
       const rawUserName = targetTicket.nome?.trim() || "";
@@ -1069,55 +1054,24 @@ export default function App() {
       const finalUserEmail = rawUserEmail || (matchedUser?.email ? matchedUser.email.toLowerCase().trim() : "");
 
       try {
-        const unblockPayload: any = { acesso: "Liberado", motivo_do_bloqueio: null, motivo: null };
+        const unblockPayload: any = { acesso: "Liberado", motivo_do_bloqueio: null };
         if (finalUserMat) {
-          let { error: errByMat } = await supabase
+          await supabaseGeral
             .from("usuarios")
             .update(unblockPayload)
             .eq("matricula", finalUserMat);
-          if (errByMat) {
-            // fallback if only motivo_do_bloqueio or motivo exists
-            const { error: errRetry } = await supabase
-              .from("usuarios")
-              .update({ acesso: "Liberado", motivo_do_bloqueio: null })
-              .eq("matricula", finalUserMat);
-            if (errRetry) {
-              await supabase
-                .from("usuarios")
-                .update({ acesso: "Liberado" })
-                .eq("matricula", finalUserMat);
-            }
-          }
-          if (errByMat && isValidUUID(finalUserMat)) {
-            await supabase
-              .from("usuarios")
-              .update({ acesso: "Liberado", motivo_do_bloqueio: null })
-              .eq("id", finalUserMat);
-          }
         }
         if (finalUserEmail) {
-          const { error: errByEmail } = await supabase
+          await supabaseGeral
             .from("usuarios")
-            .update({ acesso: "Liberado", motivo_do_bloqueio: null })
+            .update(unblockPayload)
             .eq("email", finalUserEmail);
-          if (errByEmail) {
-            await supabase
-              .from("usuarios")
-              .update({ acesso: "Liberado" })
-              .eq("email", finalUserEmail);
-          }
         }
         if (!finalUserMat && !finalUserEmail && rawUserName) {
-          const { error: errByName } = await supabase
+          await supabaseGeral
             .from("usuarios")
-            .update({ acesso: "Liberado", motivo_do_bloqueio: null })
+            .update(unblockPayload)
             .eq("nome", rawUserName);
-          if (errByName) {
-            await supabase
-              .from("usuarios")
-              .update({ acesso: "Liberado" })
-              .eq("nome", rawUserName);
-          }
         }
 
         setAllUsers(prev => prev.map(u => {
@@ -1190,30 +1144,17 @@ export default function App() {
   // Alterar bloqueio/liberação do aluno a partir da Central de Atendimento
   const handleToggleUserBlockFromTicket = async (targetIdOrEmail: string, newStatus: "Liberado" | "Bloqueado", motivo: string = "") => {
     const isEmail = targetIdOrEmail.includes("@");
-    const isUUID = isValidUUID(targetIdOrEmail);
     try {
-      if (supabase) {
+      if (supabaseGeral) {
         const blockMotivoText = newStatus === "Bloqueado" ? (motivo || "Bloqueado administrativamente.") : null;
         const blockPayload: any = {
           acesso: newStatus,
           motivo_do_bloqueio: blockMotivoText
         };
         if (isEmail) {
-          let { error } = await supabase.from("usuarios").update(blockPayload).eq("email", targetIdOrEmail.toLowerCase().trim());
-          if (error) {
-            await supabase.from("usuarios").update({ acesso: newStatus, motivo: blockMotivoText }).eq("email", targetIdOrEmail.toLowerCase().trim());
-          }
+          await supabaseGeral.from("usuarios").update(blockPayload).eq("email", targetIdOrEmail.toLowerCase().trim());
         } else {
-          let { error: matErr } = await supabase.from("usuarios").update(blockPayload).eq("matricula", targetIdOrEmail.trim());
-          if (matErr) {
-            await supabase.from("usuarios").update({ acesso: newStatus, motivo: blockMotivoText }).eq("matricula", targetIdOrEmail.trim());
-          }
-          if (matErr && isUUID) {
-            const { error: idErr } = await supabase.from("usuarios").update(blockPayload).eq("id", targetIdOrEmail.trim());
-            if (idErr) {
-              await supabase.from("usuarios").update({ acesso: newStatus, motivo: blockMotivoText }).eq("id", targetIdOrEmail.trim());
-            }
-          }
+          await supabaseGeral.from("usuarios").update(blockPayload).eq("matricula", targetIdOrEmail.trim());
         }
       }
 
@@ -1298,67 +1239,9 @@ export default function App() {
   const [isModuleDropdownOpen, setIsModuleDropdownOpen] = useState(false);
   const [instructorPhotoUrl, setInstructorPhotoUrl] = useState<string | null>(null);
 
-  // Fetch instructor photo_perfil_url strictly from Supabase 'perfis' table
+  // Foto de instrutor (sem instrutor no novo schema geral)
   useEffect(() => {
-    async function fetchInstructorPhoto() {
-      if (!selectedCourse?.instructor) {
-        setInstructorPhotoUrl(null);
-        return;
-      }
-      const instructorName = selectedCourse.instructor.trim();
-      if (isSupabaseConfigured && supabase) {
-        try {
-          // 1. Check 'perfis' table for matching record with foto_perfil_url
-          const { data: perfisList } = await supabase
-            .from("perfis")
-            .select("foto_perfil_url, name, nome");
-
-          if (perfisList && perfisList.length > 0) {
-            const matchedProfile = perfisList.find((p: any) => {
-              const pName = (p.name || p.nome || "").toLowerCase().trim();
-              const targetName = instructorName.toLowerCase().trim();
-              return pName === targetName || pName.includes(targetName) || targetName.includes(pName);
-            });
-
-            if (matchedProfile?.foto_perfil_url) {
-              setInstructorPhotoUrl(matchedProfile.foto_perfil_url);
-              return;
-            }
-          }
-
-          // 2. Direct ilike query on 'perfis' table
-          const { data: directProfile } = await supabase
-            .from("perfis")
-            .select("foto_perfil_url")
-            .or(`name.ilike.%${instructorName}%,nome.ilike.%${instructorName}%`)
-            .limit(1)
-            .maybeSingle();
-
-          if (directProfile?.foto_perfil_url) {
-            setInstructorPhotoUrl(directProfile.foto_perfil_url);
-            return;
-          }
-
-          // 3. Fallback check on 'usuarios' table for foto_perfil_url
-          const { data: usuarioRow } = await supabase
-            .from("usuarios")
-            .select("foto_perfil_url")
-            .or(`nome.ilike.%${instructorName}%,email.ilike.%${instructorName}%`)
-            .limit(1)
-            .maybeSingle();
-
-          if (usuarioRow?.foto_perfil_url) {
-            setInstructorPhotoUrl(usuarioRow.foto_perfil_url);
-            return;
-          }
-        } catch (err) {
-          console.error("Erro ao buscar foto_perfil_url do perfis:", err);
-        }
-      }
-      setInstructorPhotoUrl(null);
-    }
-
-    fetchInstructorPhoto();
+    setInstructorPhotoUrl(null);
   }, [selectedCourse?.instructor]);
 
   // Student Statistics / Progress state
@@ -1391,51 +1274,31 @@ export default function App() {
     id_epc?: string;
   } | null>(null);
 
-  // Fetch project progress whenever selectedCourse or user changes
+  // Fetch project progress from estudio.projetos whenever selectedCourse or user changes
   useEffect(() => {
     async function loadCourseProjectProgress() {
-      if (!isSupabaseConfigured || !supabase || !selectedCourse) {
+      if (!isSupabaseConfigured || !supabaseEstudio || !selectedCourse) {
         setCurrentProjectProgress(null);
         return;
       }
       try {
-        const courseId = parseInt(String(selectedCourse.id).replace("curso-db-", ""), 10) || 1;
-        
-        // Find project in 'projetos_cursos'
-        const { data: projData } = await supabase
-          .from("projetos_cursos")
-          .select("id")
-          .eq("id_do_curso", courseId)
-          .limit(1)
-          .maybeSingle();
-
-        if (!projData) {
-          setCurrentProjectProgress(null);
-          return;
-        }
-
-        const projId = projData?.id;
+        const courseId = String(parseInt(String(selectedCourse.id).replace("curso-db-", ""), 10) || selectedCourse.id);
         const userMat = (user as any)?.matricula || (user?.id ? extractMatricula(user.id, allUsers) : "");
-        let query = supabase.from("projeto_progresso").select("id, id_do_projeto, status, id_epc").eq("id_do_projeto", projId);
+
+        let query = supabaseEstudio.from("projetos").select("*").eq("id_curso", courseId);
         if (userMat) {
           query = query.eq("matricula_usuario", userMat);
         }
-        let { data: progData, error: pErr } = await query.limit(1).maybeSingle();
-        if (pErr || !progData) {
-          let fbQuery = supabase.from("projeto_progresso").select("id, id_do_projeto, status, id_epc").eq("id_do_projeto", projId);
-          if (user?.id) fbQuery = fbQuery.eq("id_do_usuario", user.id);
-          const fb = await fbQuery.limit(1).maybeSingle();
-          progData = fb.data;
-        }
+        const { data: projData } = await query.limit(1).maybeSingle();
 
-        if (progData) {
+        if (projData) {
           setCurrentProjectProgress({
-            id_do_projeto: progData.id_do_projeto,
-            status: progData.status || "Não iniciado",
-            id_epc: progData.id_epc || ""
+            id_do_projeto: projData.id,
+            status: projData.status || "Em andamento",
+            id_epc: projData.id || ""
           });
-          if (progData.id_epc) {
-            setProjectIdInput(progData.id_epc);
+          if (projData.id) {
+            setProjectIdInput(String(projData.id));
           }
         } else {
           setCurrentProjectProgress(null);
@@ -2058,104 +1921,51 @@ export default function App() {
     }
   }, [courses]);
 
-  // Open Studio project and record progress in 'projetos_progresso'
+  // Open Studio project and record progress in 'estudio.projetos'
   const handleOpenStudioProject = async () => {
     window.open("https://estudio-programacerto.netlify.app/", "_blank");
 
-    if (isSupabaseConfigured && supabase && selectedCourse) {
+    if (isSupabaseConfigured && supabaseEstudio && selectedCourse) {
       try {
-        const courseId = parseInt(String(selectedCourse.id).replace("curso-db-", ""), 10) || 1;
-        const { data: authUser } = await supabase.auth.getUser();
-        const userId = authUser?.user?.id || user?.id || "guest";
-        
-        // 1. Get or create project in 'projetos_cursos'
-        let { data: projData } = await supabase
-          .from("projetos_cursos")
-          .select("id")
-          .eq("id_do_curso", courseId)
-          .limit(1)
-          .maybeSingle();
-
-        if (!projData) {
-          const { data: newProj } = await supabase
-            .from("projetos_cursos")
-            .insert({
-              id_do_curso: courseId,
-              nome_do_projeto: selectedCourse.title ? `Projeto: ${selectedCourse.title}` : "Projeto Prático"
-            })
-            .select("id")
-            .single();
-          projData = newProj;
-        }
-
-        const projId = projData?.id || courseId;
+        const courseId = String(parseInt(String(selectedCourse.id).replace("curso-db-", ""), 10) || selectedCourse.id);
+        const userId = user?.id || "guest";
         const userMat = (user as any)?.matricula || (userId && userId !== "guest" ? extractMatricula(userId, allUsers) : "guest");
 
-        // 2. Check if row exists in 'projeto_progresso'
-        let query = supabase.from("projeto_progresso").select("id, status, id_epc").eq("id_do_projeto", projId);
+        let query = supabaseEstudio.from("projetos").select("*").eq("id_curso", courseId);
         if (userMat && userMat !== "guest") {
           query = query.eq("matricula_usuario", userMat);
         }
-        let { data: existingProg, error: pErr } = await query.limit(1).maybeSingle();
-        if (pErr || !existingProg) {
-          let fbQuery = supabase.from("projeto_progresso").select("id, status, id_epc").eq("id_do_projeto", projId);
-          if (userId && userId !== "guest") fbQuery = fbQuery.eq("id_do_usuario", userId);
-          const fb = await fbQuery.limit(1).maybeSingle();
-          existingProg = fb.data;
-        }
+        const { data: existingProj } = await query.limit(1).maybeSingle();
 
-        if (existingProg) {
-          const newStatus = existingProg.status === "Finalizado" ? "Finalizado" : "Em andamento";
-          const { error: uErr } = await supabase
-            .from("projeto_progresso")
-            .update({
-              status: newStatus,
-              matricula_usuario: userMat
-            })
-            .eq("id", existingProg.id);
-
-          if (uErr) {
-            await supabase
-              .from("projeto_progresso")
-              .update({
-                status: newStatus,
-                id_do_usuario: userId
-              })
-              .eq("id", existingProg.id);
-          }
+        if (existingProj) {
+          const newStatus = existingProj.status === "Finalizado" ? "Finalizado" : "Em andamento";
+          await supabaseEstudio
+            .from("projetos")
+            .update({ status: newStatus })
+            .eq("id", existingProj.id);
 
           setCurrentProjectProgress({
-            id_do_projeto: projId,
+            id_do_projeto: existingProj.id,
             status: newStatus,
-            id_epc: existingProg.id_epc || ""
+            id_epc: existingProj.id || ""
           });
         } else {
-          const { error: iErr } = await supabase
-            .from("projeto_progresso")
-            .insert({
-              id_do_projeto: projId,
-              matricula_usuario: userMat,
-              status: "Em andamento"
-            });
-
-          if (iErr) {
-            await supabase
-              .from("projeto_progresso")
-              .insert({
-                id_do_projeto: projId,
-                id_do_usuario: userId,
-                status: "Em andamento"
-              });
-          }
+          const newProjId = `proj-${Date.now()}`;
+          await supabaseEstudio.from("projetos").insert({
+            id: newProjId,
+            nome_projeto: selectedCourse.title ? `Projeto: ${selectedCourse.title}` : "Projeto Prático",
+            matricula_usuario: userMat,
+            id_curso: courseId,
+            status: "Em andamento"
+          });
 
           setCurrentProjectProgress({
-            id_do_projeto: projId,
+            id_do_projeto: newProjId as any,
             status: "Em andamento",
-            id_epc: ""
+            id_epc: newProjId
           });
         }
 
-        // Mark the current "Abrir meu projeto" lesson complete
         if (selectedCourse) {
           await markLessonComplete(selectedCourse.id, selectedModuleIndex, selectedLessonIndex);
         }
@@ -2169,104 +1979,50 @@ export default function App() {
     }
   };
 
-  // Submit project ID and update 'projetos_progresso'
+  // Submit project ID and update 'estudio.projetos'
   const handleSendProjectId = async () => {
     if (!projectIdInput.trim()) {
       alert("Por favor, digite o ID do seu projeto antes de enviar.");
       return;
     }
 
-    if (isSupabaseConfigured && supabase && selectedCourse) {
+    if (isSupabaseConfigured && supabaseEstudio && selectedCourse) {
       try {
-        const courseId = parseInt(String(selectedCourse.id).replace("curso-db-", ""), 10) || 1;
+        const courseId = String(parseInt(String(selectedCourse.id).replace("curso-db-", ""), 10) || selectedCourse.id);
+        const userId = user?.id || "guest";
+        const userMat = (user as any)?.matricula || (userId && userId !== "guest" ? extractMatricula(userId, allUsers) : "guest");
+        const epcVal = projectIdInput.trim();
 
-        // 1. Get or create project in 'projetos_cursos'
-        let { data: projData } = await supabase
-          .from("projetos_cursos")
+        const { data: existingById } = await supabaseEstudio
+          .from("projetos")
           .select("id")
-          .eq("id_do_curso", courseId)
+          .eq("id", epcVal)
           .limit(1)
           .maybeSingle();
 
-        if (!projData) {
-          const { data: newProj } = await supabase
-            .from("projetos_cursos")
-            .insert({
-              id_do_curso: courseId,
-              nome_do_projeto: selectedCourse.title ? `Projeto: ${selectedCourse.title}` : "Projeto Prático"
-            })
-            .select("id")
-            .single();
-          projData = newProj;
-        }
-
-        const projId = projData?.id || courseId;
-        const userId = user?.id || "guest";
-        const userMat = (user as any)?.matricula || (user?.id ? extractMatricula(user.id, allUsers) : "guest");
-        const epcVal = projectIdInput.trim();
-
-        // 2. Check if row exists in 'projeto_progresso'
-        let query = supabase.from("projeto_progresso").select("id").eq("id_do_projeto", projId);
-        if (userMat && userMat !== "guest") {
-          query = query.eq("matricula_usuario", userMat);
-        }
-        let { data: existingProg, error: pErr } = await query.limit(1).maybeSingle();
-        if (pErr || !existingProg) {
-          let fbQuery = supabase.from("projeto_progresso").select("id").eq("id_do_projeto", projId);
-          if (user?.id) fbQuery = fbQuery.eq("id_do_usuario", user.id);
-          const fb = await fbQuery.limit(1).maybeSingle();
-          existingProg = fb.data;
-        }
-
-        if (existingProg) {
-          const { error: uErr } = await supabase
-            .from("projeto_progresso")
-            .update({
-              id_epc: epcVal,
-              status: "Finalizado",
-              matricula_usuario: userMat
-            })
-            .eq("id", existingProg.id);
-
-          if (uErr) {
-            await supabase
-              .from("projeto_progresso")
-              .update({
-                id_epc: epcVal,
-                status: "Finalizado",
-                id_do_usuario: userId
-              })
-              .eq("id", existingProg.id);
-          }
+        if (existingById) {
+          await supabaseEstudio
+            .from("projetos")
+            .update({ status: "Finalizado", id_curso: courseId })
+            .eq("id", epcVal);
         } else {
-          const { error: iErr } = await supabase
-            .from("projeto_progresso")
+          await supabaseEstudio
+            .from("projetos")
             .insert({
-              id_do_projeto: projId,
+              id: epcVal,
+              nome_projeto: selectedCourse.title ? `Projeto: ${selectedCourse.title}` : "Projeto Prático",
               matricula_usuario: userMat,
-              id_epc: epcVal,
+              id_curso: courseId,
               status: "Finalizado"
             });
-
-          if (iErr) {
-            await supabase
-              .from("projeto_progresso")
-              .insert({
-                id_do_projeto: projId,
-                id_do_usuario: userId,
-                id_epc: epcVal,
-                status: "Finalizado"
-              });
-          }
         }
 
         setCurrentProjectProgress({
-          id_do_projeto: projId,
+          id_do_projeto: epcVal as any,
           status: "Finalizado",
           id_epc: epcVal
         });
 
-        // Mark the current lesson complete as the ID has been submitted
         if (selectedCourse) {
           await markLessonComplete(selectedCourse.id, selectedModuleIndex, selectedLessonIndex);
         }
@@ -2333,19 +2089,12 @@ export default function App() {
     if (!isSupabaseConfigured || !supabase) return;
 
     try {
-      // 1. Fetch trilhas from Supabase ('trilha_de_estudo' or fallback 'trilhas')
+      // 1. Fetch trilhas from Supabase ('geral.trilha_de_estudo')
       try {
-        let { data: dbTrilhas, error: trilhasErr } = await supabase
+        const { data: dbTrilhas } = await supabaseGeral
           .from("trilha_de_estudo")
           .select("*")
           .order("id", { ascending: true });
-
-        if (trilhasErr || !dbTrilhas) {
-          try {
-            const fb = await supabase.from("trilhas").select("*").order("id", { ascending: true });
-            if (fb.data) dbTrilhas = fb.data;
-          } catch {}
-        }
 
         if (dbTrilhas && dbTrilhas.length > 0) {
           const mappedTrilhas: Trilha[] = dbTrilhas.map((t: any) => ({
@@ -2375,57 +2124,42 @@ export default function App() {
         }
 
         let dbCustomCourses: Course[] = [];
-        const { data: dbCursos, error: dbCursosError } = await supabase.from("cursos").select("*");
+        const { data: dbCursos, error: dbCursosError } = await supabaseGeral.from("cursos").select("*");
 
         if (!dbCursosError && dbCursos && dbCursos.length > 0) {
           for (const dbC of dbCursos) {
             const courseIdStr = String(dbC.id).startsWith("curso-db-") ? String(dbC.id) : `curso-db-${dbC.id}`;
             
-            // 1. Carrega da estrutura oficial: Aulas (aulas_cursos e aulas_dos_cursos) e Partes (partes_aulas)
+            // 1. Carrega da estrutura oficial: Aulas (geral.aula_cursos) e Partes (geral.partes_aulas)
             let dbAulasCursos: any[] = [];
             try {
-              let acDataResult: any[] = [];
-              const { data: acData } = await supabase
-                .from("aulas_cursos")
+              const { data: acData } = await supabaseGeral
+                .from("aula_cursos")
                 .select("*")
                 .eq("id_do_curso", dbC.id);
 
-              const { data: adcData } = await supabase
-                .from("aulas_dos_cursos")
-                .select("*")
-                .eq("id_do_curso", dbC.id);
-
-              // Prioriza a tabela que tem as aulas cadastradas do curso (aulas_dos_cursos contém todas as aulas)
-              if (adcData && adcData.length > 0 && (!acData || adcData.length >= acData.length)) {
-                acDataResult = adcData;
-              } else if (acData && acData.length > 0) {
-                acDataResult = acData;
-              } else if (adcData && adcData.length > 0) {
-                acDataResult = adcData;
-              }
-
-              if (acDataResult && acDataResult.length > 0) {
-                acDataResult.sort((a: any, b: any) => {
-                  const numA = Number(a.numero_aula ?? a.numero_da_aula ?? a.ordem ?? a.id) || 0;
-                  const numB = Number(b.numero_aula ?? b.numero_da_aula ?? b.ordem ?? b.id) || 0;
+              if (acData && acData.length > 0) {
+                acData.sort((a: any, b: any) => {
+                  const numA = Number(a.numero_da_aula ?? a.id) || 0;
+                  const numB = Number(b.numero_da_aula ?? b.id) || 0;
                   return numA - numB;
                 });
-                dbAulasCursos = acDataResult;
+                dbAulasCursos = acData;
               }
             } catch (err) {
-              console.warn("Aviso ao carregar aulas_cursos:", err);
+              console.warn("Aviso ao carregar aula_cursos:", err);
             }
 
             let dbPartesAulas: any[] = [];
             try {
-              const { data: paData } = await supabase
+              const { data: paData } = await supabaseGeral
                 .from("partes_aulas")
                 .select("*")
                 .eq("id_do_curso", dbC.id);
               if (paData && paData.length > 0) {
                 paData.sort((a: any, b: any) => {
-                  const numA = Number(a.numero_da_parte ?? a.numero_parte ?? a.id) || 0;
-                  const numB = Number(b.numero_da_parte ?? b.numero_parte ?? b.id) || 0;
+                  const numA = Number(a.numero_da_parte ?? a.id) || 0;
+                  const numB = Number(b.numero_da_parte ?? b.id) || 0;
                   return numA - numB;
                 });
                 dbPartesAulas = paData;
@@ -2438,45 +2172,41 @@ export default function App() {
             let parsedModules: { title: string; lessons: Lesson[]; aulaId?: number }[] = [];
 
             if (dbAulasCursos && dbAulasCursos.length > 0) {
-              // Arquitetura oficial: Curso -> Aulas (aulas_cursos / aulas_dos_cursos) -> Partes (partes_aulas)
+              // Arquitetura oficial: Curso -> Aulas (geral.aula_cursos) -> Partes (geral.partes_aulas)
               courseAulas = dbAulasCursos.map((ac: any, aIdx: number) => {
-                const aulaTitle = (ac.titulo_aula || ac.nome_da_aula || `Aula ${aIdx + 1}`).trim();
+                const aulaTitle = (ac.titulo_da_aula || ac.titulo_aula || `Aula ${aIdx + 1}`).trim();
                 
                 // Partes estritamente pertencentes a esta aula específica
                 let aulaPartes: ParteAula[] = (dbPartesAulas || [])
-                  .filter((p: any) => Number(p.id_aula || p.id_da_aula) === Number(ac.id))
-                  .sort((a: any, b: any) => (Number(a.numero_da_parte ?? a.numero_parte ?? a.id) || 0) - (Number(b.numero_da_parte ?? b.numero_parte ?? b.id) || 0));
+                  .filter((p: any) => Number(p.id_da_aula ?? p.id_aula) === Number(ac.id))
+                  .sort((a: any, b: any) => (Number(a.numero_da_parte ?? a.id) || 0) - (Number(b.numero_da_parte ?? b.id) || 0));
 
-                // Se não há partes cadastradas na tabela partes_aulas para esta aula, cria a parte inicial com o conteúdo da aula:
+                // Se não há partes cadastradas na tabela partes_aulas para esta aula, cria a parte inicial padrão
                 if (aulaPartes.length === 0) {
                   aulaPartes.push({
                     id: Number(ac.id) * 1000 + 1,
                     id_do_curso: Number(ac.id_do_curso || dbC.id),
-                    id_aula: Number(ac.id),
+                    id_da_aula: Number(ac.id),
                     numero_da_parte: 1,
-                    nome_da_parte: ac.nome_da_parte || ac.nome_da_aula || aulaTitle,
-                    conteudo: ac.conteudo || "Conteúdo prático da aula disponível na plataforma.",
-                    nome_do_teste: ac.nome_do_teste,
-                    alternativa_a: ac.alternativa_a,
-                    alternativa_b: ac.alternativa_b,
-                    alternativa_c: ac.alternativa_c,
-                    alternativa_d: ac.alternativa_d,
-                    alternativa_certa: ac.alternativa_certa
+                    nome_da_parte: aulaTitle,
+                    conteudo: "Conteúdo prático da aula disponível na plataforma."
                   });
                 }
 
+                const numAula = Number(ac.numero_da_aula ?? ac.numero_aula) || (aIdx + 1);
                 return {
                   id: Number(ac.id),
                   id_do_curso: Number(ac.id_do_curso || dbC.id),
+                  titulo_da_aula: aulaTitle,
+                  numero_da_aula: numAula,
                   titulo_aula: aulaTitle,
-                  numero_aula: Number(ac.numero_aula ?? ac.numero_da_aula ?? ac.ordem) || (aIdx + 1),
-                  ordem: Number(ac.numero_aula ?? ac.numero_da_aula ?? ac.ordem) || (aIdx + 1),
-                  posicao_apos_aula: ac.posicao_apos_aula !== null && ac.posicao_apos_aula !== undefined ? Number(ac.posicao_apos_aula) : undefined,
+                  numero_aula: numAula,
+                  ordem: numAula,
                   partes: aulaPartes
                 };
               });
 
-              parsedModules = courseAulas.map((aula, aIdx) => {
+              parsedModules = courseAulas.map((aula) => {
                 let lessons: Lesson[] = (aula.partes || []).map((p, pIdx) => {
                   const quizList: QuizQuestion[] = [];
                   if (p.nome_do_teste) {
@@ -2504,8 +2234,8 @@ export default function App() {
                   lessons = [
                     {
                       id: aula.id * 1000 + 1,
-                      title: `Parte 1: ${aula.titulo_aula}`,
-                      content: `# ${aula.titulo_aula}\n\nConteúdo da parte em elaboração.`,
+                      title: `Parte 1: ${aula.titulo_da_aula}`,
+                      content: `# ${aula.titulo_da_aula}\n\nConteúdo da parte em elaboração.`,
                       duration: "10 min",
                       quiz: []
                     }
@@ -2513,56 +2243,11 @@ export default function App() {
                 }
 
                 return {
-                  title: aula.titulo_aula,
+                  title: aula.titulo_da_aula,
                   lessons: lessons,
                   aulaId: aula.id
                 };
               });
-            } else {
-              // Fallback para cursos legados com aulas_dos_cursos:
-              let dbAulas: any[] = [];
-              try {
-                const { data: aData } = await supabase
-                  .from("aulas_dos_cursos")
-                  .select("*")
-                  .eq("id_do_curso", dbC.id);
-                if (aData && aData.length > 0) {
-                  dbAulas = aData;
-                }
-              } catch {}
-
-              const mapLesson = (a: any): Lesson => {
-                const quizList: QuizQuestion[] = [];
-                if (a.nome_do_teste) {
-                  const opts = [a.alternativa_a, a.alternativa_b, a.alternativa_c, a.alternativa_d].filter(Boolean);
-                  const correctIdx = a.alternativa_certa === "A" ? 0 : a.alternativa_certa === "B" ? 1 : a.alternativa_certa === "C" ? 2 : 3;
-                  quizList.push({
-                    question: a.nome_do_teste,
-                    options: opts.length > 0 ? opts : ["Opção A", "Opção B", "Opção C", "Opção D"],
-                    correctAnswer: correctIdx >= 0 ? correctIdx : 0,
-                    explanation: "Resposta verificada conforme gabarito do curso."
-                  });
-                }
-                return {
-                  id: a.id,
-                  title: a.nome_da_aula || `Parte 1`,
-                  content: a.conteudo || "Conteúdo em breve.",
-                  duration: "15 min",
-                  quiz: quizList
-                };
-              };
-
-              // Cada item de aulas_dos_cursos é uma AULA individual!
-              if (dbAulas && dbAulas.length > 0) {
-                parsedModules = dbAulas.map((a: any, aIdx: number) => {
-                  const aulaTitle = a.nome_da_aula || `Aula ${aIdx + 1}`;
-                  return {
-                    title: aulaTitle,
-                    aulaId: a.id,
-                    lessons: [mapLesson(a)]
-                  };
-                });
-              }
             }
 
             const cName = dbC.nome_do_curso || dbC.title || "Curso";
@@ -2623,10 +2308,10 @@ export default function App() {
         console.warn("Aviso ao carregar cursos do Supabase:", errCursos);
       }
 
-      // 3. Fetch all registered users directly from 'usuarios' table
+      // 3. Fetch all registered users directly from 'geral.usuarios' table
       let fetchedUsers: any[] = [];
       try {
-        const { data: dbUsuarios } = await supabase.from("usuarios").select("*");
+        const { data: dbUsuarios } = await supabaseGeral.from("usuarios").select("*");
         if (dbUsuarios && dbUsuarios.length > 0) {
           fetchedUsers = dbUsuarios.map(u => {
             const rawKey = String(u.matricula || "");
@@ -2639,10 +2324,10 @@ export default function App() {
               email: u.email || `${(u.nome || 'estudante').toLowerCase().replace(/\s/g, '')}@gmail.com`,
               senha: u.senha || "",
               password: u.senha || "",
-              account_type: (u.papel || u.tipo_de_conta || "").toLowerCase().includes("admin") ? "administrador" : (u.papel || u.tipo_de_conta || "").toLowerCase().includes("instru") ? "instrutor" : "estudante",
-              acesso: (u.acesso === "Bloqueado" || u.status_da_conta === "Bloqueado" || u.status === "Bloqueado") ? "Bloqueado" : "Liberado",
-              status: (u.acesso === "Bloqueado" || u.status_da_conta === "Bloqueado" || u.status === "Bloqueado") ? "Bloqueado" : "Liberado",
-              motivo: u.motivo_do_bloqueio || u.motivo || "",
+              account_type: (u.papel || "").toLowerCase().includes("admin") ? "administrador" : (u.papel || "").toLowerCase().includes("instru") ? "instrutor" : "estudante",
+              acesso: u.acesso === "Bloqueado" ? "Bloqueado" : "Liberado",
+              status: u.acesso === "Bloqueado" ? "Bloqueado" : "Liberado",
+              motivo: u.motivo_do_bloqueio || "",
               quantidades_bloqueio: u.quantidades_bloqueio !== undefined ? u.quantidades_bloqueio : null,
               created_at: u.data_do_cadastro ? String(u.data_do_cadastro).split("T")[0] : "2026-07-23"
             };
@@ -2656,23 +2341,8 @@ export default function App() {
         console.warn("Aviso ao carregar usuários do Supabase:", errUsers);
       }
 
-      // 4. Safe fetch turmas (guarded)
-      try {
-        const { data: dbTurmas } = await supabase.from("turmas").select("*");
-        if (dbTurmas && dbTurmas.length > 0) {
-          setClasses(dbTurmas.map((t: any) => ({
-            id: String(t.id),
-            name: t.nome_da_turma || t.name || "Turma",
-            course_title: t.nome_do_curso || t.course_title || "Curso",
-            student_count: t.quantidade_de_alunos || t.student_count || 0,
-            instructor_name: t.nome_do_instrutor || t.instructor_name || "Instrutor"
-          })));
-        } else {
-          setClasses([]);
-        }
-      } catch {
-        setClasses([]);
-      }
+      // 4. Sem tabela turmas no novo schema
+      setClasses([]);
 
       // 5. Handle authenticated user session (if targetUser is provided)
       if (targetUser) {
@@ -2683,15 +2353,15 @@ export default function App() {
 
         try {
           if (targetMat) {
-            const { data } = await supabase.from("usuarios").select("*").eq("matricula", targetMat).maybeSingle();
+            const { data } = await supabaseGeral.from("usuarios").select("*").eq("matricula", targetMat).maybeSingle();
             if (data) userRow = data;
           }
           if (!userRow && targetKey && targetKey !== targetMat) {
-            const { data } = await supabase.from("usuarios").select("*").eq("matricula", targetKey).maybeSingle();
+            const { data } = await supabaseGeral.from("usuarios").select("*").eq("matricula", targetKey).maybeSingle();
             if (data) userRow = data;
           }
           if (!userRow && targetEmail) {
-            const { data } = await supabase.from("usuarios").select("*").ilike("email", targetEmail).maybeSingle();
+            const { data } = await supabaseGeral.from("usuarios").select("*").ilike("email", targetEmail).maybeSingle();
             if (data) userRow = data;
           }
         } catch (errUserCheck) {
@@ -2757,28 +2427,15 @@ export default function App() {
             const userMat = extractMatricula(userRow.matricula || targetUser.id || "");
             const completedLessonsKeys: string[] = [];
 
-            // 1. Tabela oficial de progresso das partes
+            // Tabela oficial de progresso das partes (geral.partes_aulas_concluidas)
             try {
-              const { data: cPartesByMat } = await supabase
+              const { data: cPartesByMat } = await supabaseGeral
                 .from("partes_aulas_concluidas")
                 .select("*")
                 .eq("matricula_usuario", userMat);
               if (cPartesByMat && cPartesByMat.length > 0) {
                 cPartesByMat.forEach((p: any) => {
                   if (p.id_da_parte) completedLessonsKeys.push(String(p.id_da_parte));
-                });
-              }
-            } catch {}
-
-            // 2. Tabela legada de aulas_concluidas
-            try {
-              const { data: cAulasByMat } = await supabase
-                .from("aulas_concluidas")
-                .select("*")
-                .eq("matricula_usuario", userMat);
-              if (cAulasByMat && cAulasByMat.length > 0) {
-                cAulasByMat.forEach((a: any) => {
-                  if (a.id_da_aula) completedLessonsKeys.push(String(a.id_da_aula));
                 });
               }
             } catch {}
@@ -2894,46 +2551,17 @@ export default function App() {
       localStorage.setItem("aluradev_student_stats", JSON.stringify(newStats));
     }
 
-    if (user && supabase) {
+    if (user && supabaseGeral) {
       const userMat = extractMatricula((user as any)?.matricula || user.id || "", allUsers);
       try {
-        const { error: uErr } = await supabase
+        await supabaseGeral
           .from("usuarios")
           .update({
             nome: newStats.name
           })
           .eq("matricula", userMat);
-        if (uErr) {
-          await supabase
-            .from("usuarios")
-            .update({
-              nome: newStats.name
-            })
-            .eq("id", user.id);
-        }
-      } catch {}
-
-      try {
-        const { error: pErr } = await supabase
-          .from("perfis")
-          .update({
-            name: newStats.name,
-            streak: newStats.streak,
-            last_study_date: newStats.lastStudyDate,
-          })
-          .eq("matricula_usuario", userMat);
-        if (pErr) {
-          await supabase
-            .from("perfis")
-            .update({
-              name: newStats.name,
-              streak: newStats.streak,
-              last_study_date: newStats.lastStudyDate,
-            })
-            .eq("id", user.id);
-        }
       } catch (err) {
-        console.error("Erro ao salvar progresso no Supabase:", err);
+        console.error("Erro ao salvar nome do usuário no Supabase:", err);
       }
     }
   };
@@ -2955,8 +2583,8 @@ export default function App() {
       const emailLower = authEmail.trim().toLowerCase();
 
       if (authMode === "login") {
-        // 1. Check in 'usuarios' table for matching user
-        const { data: dbUserCheck } = await supabase
+        // 1. Check in 'geral.usuarios' table for matching user
+        const { data: dbUserCheck } = await supabaseGeral
           .from("usuarios")
           .select("*")
           .ilike("email", emailLower)
@@ -3046,9 +2674,9 @@ export default function App() {
               if (storedPassword === authPassword) {
                 try {
                   if (userRecord.matricula) {
-                    await supabase.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("matricula", userRecord.matricula);
+                    await supabaseGeral.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("matricula", userRecord.matricula);
                   } else if (emailLower) {
-                    await supabase.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("email", emailLower);
+                    await supabaseGeral.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("email", emailLower);
                   }
                 } catch (e) {}
               }
@@ -3064,9 +2692,9 @@ export default function App() {
               loggedUser = nativeAuth.user;
               try {
                 if (userRecord.matricula) {
-                  await supabase.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("matricula", userRecord.matricula);
+                  await supabaseGeral.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("matricula", userRecord.matricula);
                 } else if (emailLower) {
-                  await supabase.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("email", emailLower);
+                  await supabaseGeral.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("email", emailLower);
                 }
               } catch (e) {}
             } else {
@@ -3089,7 +2717,7 @@ export default function App() {
         let postAuthCheck: any = null;
         const targetMat = extractMatricula(loggedUser.matricula || loggedUser.id || "");
         if (targetMat) {
-          const { data: checkByMat } = await supabase
+          const { data: checkByMat } = await supabaseGeral
             .from("usuarios")
             .select("*")
             .eq("matricula", targetMat)
@@ -3097,7 +2725,7 @@ export default function App() {
           if (checkByMat) postAuthCheck = checkByMat;
         }
         if (!postAuthCheck && emailLower) {
-          const { data: checkByEmail } = await supabase
+          const { data: checkByEmail } = await supabaseGeral
             .from("usuarios")
             .select("*")
             .ilike("email", emailLower)
@@ -3161,27 +2789,12 @@ export default function App() {
           if (existingMotivo) {
             syncPayload.motivo_do_bloqueio = existingMotivo;
           }
-          let { error: upErr } = await supabase.from("usuarios").upsert(syncPayload, { onConflict: "matricula" });
+          await supabaseGeral.from("usuarios").upsert(syncPayload, { onConflict: "matricula" });
 
-          if (upErr && existingMotivo) {
-            delete syncPayload.motivo_do_bloqueio;
-            syncPayload.motivo = existingMotivo;
-            upErr = (await supabase.from("usuarios").upsert(syncPayload, { onConflict: "matricula" })).error;
-          }
-
-          await supabase.from("usuarios").update({
+          await supabaseGeral.from("usuarios").update({
             senha: scramblePassword(authPassword),
             acesso: existingAcesso
           }).eq("email", emailLower);
-
-          try {
-            await supabase.from("perfis").upsert({
-              matricula_usuario: userMat,
-              name: nameToUse,
-              cargo: mappedRole,
-              account_type: "administrador"
-            }, { onConflict: "matricula_usuario" });
-          } catch {}
         } catch (err) {
           console.error("Erro ao sincronizar usuario na tabela usuarios:", err);
         }
@@ -3211,8 +2824,8 @@ export default function App() {
         const mappedRole = authRoleSelected === "administrador" ? "Admin" : authRoleSelected === "instrutor" ? "Instrutor" : "Aluno";
         const scrambledPass = scramblePassword(authPassword);
 
-        // Check if email already exists in 'usuarios' table
-        const { data: dbExistingUser } = await supabase
+        // Check if email already exists in 'geral.usuarios' table
+        const { data: dbExistingUser } = await supabaseGeral
           .from("usuarios")
           .select("*")
           .eq("email", emailLower)
@@ -3241,7 +2854,7 @@ export default function App() {
 
         const createdMatricula = generateMatricula(allUsers);
 
-        // Register directly in 'usuarios' table with exact columns: matricula, nome, email, senha, papel, data_do_cadastro, acesso
+        // Register directly in 'geral.usuarios' table with exact columns: matricula, nome, email, senha, papel, data_do_cadastro, acesso
         try {
           const userPayload: any = {
             matricula: createdMatricula,
@@ -3253,27 +2866,15 @@ export default function App() {
             data_do_cadastro: new Date().toISOString()
           };
 
-          await supabase.from("usuarios").upsert(userPayload, { onConflict: "matricula" });
+          await supabaseGeral.from("usuarios").upsert(userPayload, { onConflict: "matricula" });
 
           // Also guarantee update by email in case a database trigger had created the row without senha and acesso
-          await supabase.from("usuarios").update({
+          await supabaseGeral.from("usuarios").update({
             nome: nameToUse,
             senha: scrambledPass,
             papel: mappedRole,
             acesso: "Liberado"
           }).eq("email", emailLower);
-
-          if (authRoleSelected === "administrador" || authRoleSelected === "instrutor") {
-            try {
-              await supabase.from("perfis").upsert({
-                matricula_usuario: createdMatricula,
-                name: nameToUse,
-                email: emailLower,
-                cargo: mappedRole,
-                account_type: authRoleSelected
-              }, { onConflict: "matricula_usuario" });
-            } catch {}
-          }
         } catch (e) {
           console.error("Erro ao sincronizar dados do usuário nas tabelas:", e);
         }
@@ -3388,10 +2989,10 @@ export default function App() {
   const checkEmailRegistered = async (emailToCheck: string): Promise<boolean> => {
     const clean = emailToCheck.trim().toLowerCase();
     
-    // 1. Consulta na tabela 'usuarios' do Supabase
-    if (supabase) {
+    // 1. Consulta na tabela 'geral.usuarios' do Supabase
+    if (supabaseGeral) {
       try {
-        const { data } = await supabase
+        const { data } = await supabaseGeral
           .from("usuarios")
           .select("*")
           .eq("email", clean)
@@ -3549,9 +3150,9 @@ export default function App() {
       }
 
       // Atualiza senha no Supabase se o banco estiver conectado
-      if (supabase) {
+      if (supabaseGeral) {
         try {
-          await supabase
+          await supabaseGeral
             .from("usuarios")
             .update({ senha: scramblePassword(forgotNewPassword) })
             .eq("email", emailToUse);
@@ -3658,25 +3259,24 @@ export default function App() {
       }
 
       // 2. Exclusão de TODOS os dados do usuário nas tabelas do Supabase
-      if (supabase) {
+      if (supabaseGeral) {
         try {
           const userMat = extractMatricula((user as any)?.matricula || user?.id || "", allUsers);
           if (userMat) {
-            await supabase.from("aulas_concluidas").delete().eq("matricula_usuario", userMat);
-            await supabase.from("cursos_concluidos").delete().eq("matricula_usuario", userMat);
-            await supabase.from("projeto_progresso").delete().eq("matricula_usuario", userMat);
+            await supabaseGeral.from("partes_aulas_concluidas").delete().eq("matricula_usuario", userMat);
+            await supabaseGeral.from("cursos_concluidos").delete().eq("matricula_usuario", userMat);
+            await supabaseGeral.from("dispositivos").delete().eq("matricula_usuario", userMat);
+            if (supabaseEstudio) {
+              await supabaseEstudio.from("projetos").delete().eq("matricula_usuario", userMat);
+            }
           }
-          if (user?.id) {
-            await supabase.from("aulas_concluidas").delete().eq("id_do_usuario", user.id);
-            await supabase.from("atividades_concluidas").delete().eq("id_do_usuario", user.id);
-            await supabase.from("cursos_concluidos").delete().eq("id_do_usuario", user.id);
-          }
-          await supabase.from("usuarios").delete().eq("email", emailToUse);
+          await supabaseGeral.from("usuarios").delete().eq("email", emailToUse);
           if (userMat) {
-            await supabase.from("usuarios").delete().eq("matricula", userMat);
-            await supabase.from("perfis").delete().eq("matricula_usuario", userMat);
+            await supabaseGeral.from("usuarios").delete().eq("matricula", userMat);
           }
-          await supabase.auth.signOut().catch(() => {});
+          if (supabase) {
+            await supabase.auth.signOut().catch(() => {});
+          }
         } catch (dbErr) {
           console.warn("Aviso ao limpar dados no Supabase:", dbErr);
         }
@@ -3767,29 +3367,15 @@ export default function App() {
   const handleUpdateUserRole = async (userId: string, newRole: "estudante" | "instrutor" | "administrador") => {
     setAllUsers(prev => prev.map(u => (u.id === userId || u.matricula === userId) ? { ...u, account_type: newRole } : u));
 
-    if (supabase) {
+    if (supabaseGeral) {
       const dbRole = newRole === "administrador" ? "Admin" : newRole === "instrutor" ? "Instrutor" : "Aluno";
       try {
-        const { error: uErr } = await supabase
+        await supabaseGeral
           .from("usuarios")
           .update({ papel: dbRole })
           .eq("matricula", userId);
-        if (uErr) {
-          await supabase.from("usuarios").update({ papel: dbRole }).eq("id", userId);
-        }
       } catch (err) {
         console.error("Erro ao atualizar papel do usuário em usuarios:", err);
-      }
-      try {
-        const { error: pErr } = await supabase
-          .from("perfis")
-          .update({ cargo: dbRole, account_type: newRole })
-          .eq("matricula_usuario", userId);
-        if (pErr) {
-          await supabase.from("perfis").update({ cargo: dbRole, account_type: newRole }).eq("id", userId);
-        }
-      } catch (err) {
-        console.error("Erro ao atualizar papel do usuário em perfis:", err);
       }
     }
   };
@@ -3803,18 +3389,11 @@ export default function App() {
       return updated;
     });
 
-    if (supabase) {
+    if (supabaseGeral) {
       try {
-        const { error: uErr } = await supabase.from("usuarios").delete().eq("matricula", userId);
-        if (uErr) await supabase.from("usuarios").delete().eq("id", userId);
+        await supabaseGeral.from("usuarios").delete().eq("matricula", userId);
       } catch (err) {
         console.error("Erro ao remover usuário em usuarios:", err);
-      }
-      try {
-        const { error: pErr } = await supabase.from("perfis").delete().eq("matricula_usuario", userId);
-        if (pErr) await supabase.from("perfis").delete().eq("id", userId);
-      } catch (err) {
-        console.error("Erro ao remover usuário em perfis:", err);
       }
     }
   };
@@ -3855,25 +3434,21 @@ export default function App() {
       });
 
       // 2. Supabase cascade deletions for all tables with user references
-      if (supabase) {
+      if (supabaseGeral) {
         try {
-          if (targetMat) await supabase.from("usuarios").delete().eq("matricula", targetMat);
-          if (targetEmail) await supabase.from("usuarios").delete().eq("email", targetEmail);
-          if (targetId) await supabase.from("usuarios").delete().eq("id", targetId);
+          if (targetMat) await supabaseGeral.from("usuarios").delete().eq("matricula", targetMat);
+          if (targetEmail) await supabaseGeral.from("usuarios").delete().eq("email", targetEmail);
         } catch (err) {
           console.error("Erro ao remover de usuarios:", err);
         }
         try {
-          if (targetMat) await supabase.from("perfis").delete().eq("matricula_usuario", targetMat);
-          if (targetId) await supabase.from("perfis").delete().eq("id", targetId);
-        } catch (err) {
-          console.error("Erro ao remover de perfis:", err);
-        }
-        try {
           if (targetMat) {
-            await supabase.from("aulas_concluidas").delete().eq("matricula_usuario", targetMat);
-            await supabase.from("cursos_concluidos").delete().eq("matricula_usuario", targetMat);
-            await supabase.from("projeto_progresso").delete().eq("matricula_usuario", targetMat);
+            await supabaseGeral.from("partes_aulas_concluidas").delete().eq("matricula_usuario", targetMat);
+            await supabaseGeral.from("cursos_concluidos").delete().eq("matricula_usuario", targetMat);
+            await supabaseGeral.from("dispositivos").delete().eq("matricula_usuario", targetMat);
+            if (supabaseEstudio) {
+              await supabaseEstudio.from("projetos").delete().eq("matricula_usuario", targetMat);
+            }
           }
         } catch (err) {
           console.error("Erro ao remover progressos por matricula_usuario:", err);
@@ -3921,9 +3496,9 @@ export default function App() {
         (user as any)?.password ||
         authPassword;
 
-      if (!knownAdminPass && supabase && (user?.id || user?.email)) {
+      if (!knownAdminPass && supabaseGeral && (user?.id || user?.email)) {
         try {
-          const { data: adminRow } = await supabase
+          const { data: adminRow } = await supabaseGeral
             .from("usuarios")
             .select("senha")
             .eq("email", (user?.email || "").toLowerCase())
@@ -3962,8 +3537,8 @@ export default function App() {
           ? "Instrutor"
           : "Aluno";
 
-      // Gravar diretamente na tabela usuarios do banco de dados usando matricula como chave principal (com acesso sempre Liberado)
-      if (supabase) {
+      // Gravar diretamente na tabela geral.usuarios do banco de dados usando matricula como chave principal
+      if (supabaseGeral) {
         const createPayload: any = {
           matricula: newUserMatricula,
           nome: newUserName.trim(),
@@ -3974,7 +3549,7 @@ export default function App() {
           data_do_cadastro: nowIso
         };
 
-        let { error: dbErr } = await supabase.from("usuarios").upsert(
+        const { error: dbErr } = await supabaseGeral.from("usuarios").upsert(
           createPayload,
           { onConflict: "matricula" }
         );
@@ -3986,35 +3561,6 @@ export default function App() {
           );
           setIsCreatingUserSubmitting(false);
           return;
-        }
-
-        if (newUserRole === "administrador" || newUserRole === "instrutor") {
-          try {
-            const { error: pErr } = await supabase.from("perfis").upsert(
-              {
-                matricula_usuario: newUserMatricula,
-                name: newUserName.trim(),
-                email: emailFormatted,
-                account_type: newUserRole,
-                cargo: dbRole
-              },
-              { onConflict: "matricula_usuario" }
-            );
-            if (pErr) {
-              await supabase.from("perfis").upsert(
-                {
-                  id: newUserMatricula,
-                  name: newUserName.trim(),
-                  email: emailFormatted,
-                  account_type: newUserRole,
-                  cargo: dbRole
-                },
-                { onConflict: "id" }
-              );
-            }
-          } catch (err) {
-            console.error("Erro ao criar perfil em perfis:", err);
-          }
         }
       }
 
@@ -4119,63 +3665,25 @@ export default function App() {
       loading: !!supabase
     });
 
-    if (supabase && (userItem.matricula || userItem.id)) {
+    if (supabaseGeral && (userItem.matricula || userItem.id)) {
       const targetMat = extractMatricula(userItem.matricula || userItem.id, allUsers);
       try {
-        let totalLessons = 0;
-        const { data: acMatData, count: acMatCount } = await supabase
-          .from("aulas_concluidas")
-          .select("*", { count: "exact" })
+        const { count: pacCount } = await supabaseGeral
+          .from("partes_aulas_concluidas")
+          .select("id", { count: "exact", head: true })
           .eq("matricula_usuario", targetMat);
-        totalLessons = acMatCount ?? (acMatData?.length || 0);
+        const totalLessons = pacCount ?? 0;
 
-        if (totalLessons === 0 && userItem.id) {
-          const { data: acData, count: acCount } = await supabase
-            .from("aulas_concluidas")
-            .select("*", { count: "exact" })
-            .eq("id_do_usuario", userItem.id);
-          totalLessons = acCount ?? (acData?.length || 0);
-        }
-
-        if (totalLessons === 0 && userItem.id) {
-          const { data: ativData, count: ativCount } = await supabase
-            .from("atividades_concluidas")
-            .select("*", { count: "exact" })
-            .eq("id_do_usuario", userItem.id);
-          totalLessons = ativCount ?? (ativData?.length || 0);
-        }
-
-        let totalCourses = 0;
-        const { data: ccMatData, count: ccMatCount } = await supabase
+        const { count: ccCount } = await supabaseGeral
           .from("cursos_concluidos")
-          .select("*", { count: "exact" })
+          .select("id", { count: "exact", head: true })
           .eq("matricula_usuario", targetMat);
-        totalCourses = ccMatCount ?? (ccMatData?.length || 0);
-
-        if (totalCourses === 0 && userItem.id) {
-          const { data: cursosData, count: cursosCount } = await supabase
-            .from("cursos_concluidos")
-            .select("*", { count: "exact" })
-            .eq("id_do_usuario", userItem.id);
-          totalCourses = cursosCount ?? (cursosData?.length || 0);
-        }
-
-        const { data: progData } = await supabase
-          .from("progresso")
-          .select("*")
-          .or(`matricula_usuario.eq.${targetMat}${userItem.id ? `,id_do_usuario.eq.${userItem.id}` : ""}`);
-        let totalTrilhas = 0;
-        if (progData && progData.length > 0) {
-          totalTrilhas = progData.filter((p: any) => p.trilha_concluida || p.status === "Concluído" || p.concluido).length;
-          if (totalTrilhas === 0 && (progData[0] as any)?.total_trilhas_concluidas) {
-            totalTrilhas = Number((progData[0] as any).total_trilhas_concluidas) || 0;
-          }
-        }
+        const totalCourses = ccCount ?? 0;
 
         setEditingUserStats({
           completedLessons: Math.max(totalLessons, initLessons),
           completedCourses: Math.max(totalCourses, initCourses),
-          completedTrilhas: Math.max(totalTrilhas, initTrilhas),
+          completedTrilhas: initTrilhas,
           loading: false
         });
       } catch {
@@ -4216,7 +3724,7 @@ export default function App() {
       });
     });
 
-    if (supabase) {
+    if (supabaseGeral) {
       const dbRole = editUserRole === "administrador" ? "Admin" : editUserRole === "instrutor" ? "Instrutor" : "Aluno";
       try {
         const blockReason = editUserStatus === "Bloqueado" ? editUserMotivo.trim() : null;
@@ -4234,26 +3742,13 @@ export default function App() {
         if (editUserPassword.trim()) {
           updatePayload.senha = scramblePassword(editUserPassword.trim());
         }
-        let { error: uErr } = await supabase.from("usuarios").update(updatePayload).eq("matricula", targetMat || editingUser.id);
-        if (uErr && String(uErr.message || "").includes("motivo_do_bloqueio")) {
-          delete updatePayload.motivo_do_bloqueio;
-          updatePayload.motivo = blockReason;
-          uErr = (await supabase.from("usuarios").update(updatePayload).eq("matricula", targetMat || editingUser.id)).error;
-        }
+        const { error: uErr } = await supabaseGeral.from("usuarios").update(updatePayload).eq("matricula", targetMat || editingUser.id);
         if (uErr && emailFormatted) {
-          await supabase.from("usuarios").update(updatePayload).eq("email", emailFormatted);
+          await supabaseGeral.from("usuarios").update(updatePayload).eq("email", emailFormatted);
         }
       } catch (err) {
         console.error("Erro ao atualizar usuário em usuarios:", err);
       }
-      try {
-        await supabase.from("perfis").update({
-          name: editUserName.trim(),
-          email: emailFormatted,
-          account_type: editUserRole,
-          cargo: dbRole
-        }).eq("matricula_usuario", targetMat || editingUser.id);
-      } catch {}
     }
 
     if (editingUser.id === user?.id || (user?.email && editingUser.email?.toLowerCase() === user.email.toLowerCase())) {
@@ -4305,9 +3800,9 @@ export default function App() {
       criado_em: new Date().toISOString()
     };
 
-    if (supabase) {
+    if (supabaseGeral) {
       try {
-        const { data, error } = await supabase.from("trilha_de_estudo").insert({
+        const { data } = await supabaseGeral.from("trilha_de_estudo").insert({
           nome_da_trilha: newTrilhaName.trim(),
           descricao: newTrilhaDescription.trim(),
           gradient_color: newTrilhaGradientColor.trim() || "from-blue-600 to-indigo-600"
@@ -4315,15 +3810,6 @@ export default function App() {
 
         if (data?.id) {
           newTrilhaObj.id = data.id;
-        } else if (error) {
-          try {
-            const fbRes = await supabase.from("trilhas").insert({
-              nome_da_trilha: newTrilhaName.trim(),
-              descricao: newTrilhaDescription.trim(),
-              gradient_color: newTrilhaGradientColor.trim()
-            }).select().maybeSingle();
-            if (fbRes.data?.id) newTrilhaObj.id = fbRes.data.id;
-          } catch {}
         }
       } catch (err) {
         console.error("Erro ao inserir trilha no Supabase:", err);
@@ -4357,20 +3843,15 @@ export default function App() {
 
     setTrilhas(prev => prev.map(t => t.id === editingTrilha.id ? updatedTrilhaObj : t));
 
-    if (supabase) {
+    if (supabaseGeral) {
       try {
-        await supabase.from("trilha_de_estudo").update({
+        await supabaseGeral.from("trilha_de_estudo").update({
           nome_da_trilha: editTrilhaName.trim(),
           descricao: editTrilhaDescription.trim(),
           gradient_color: editTrilhaGradientColor.trim()
         }).eq("id", editingTrilha.id);
       } catch (err) {
-        try {
-          await supabase.from("trilhas").update({
-            nome_da_trilha: editTrilhaName.trim(),
-            descricao: editTrilhaDescription.trim()
-          }).eq("id", editingTrilha.id);
-        } catch {}
+        console.error("Erro ao atualizar trilha no Supabase:", err);
       }
     }
 
@@ -4410,45 +3891,37 @@ export default function App() {
     try {
       const coursesInThisTrilha = courses.filter(c => Number(c.id_trilha) === Number(targetTrilhaId));
 
-      if (supabase) {
+      if (supabaseGeral) {
         for (const course of coursesInThisTrilha) {
           const numericId = parseInt(course.id.replace("curso-db-", ""), 10);
           if (!isNaN(numericId)) {
             try {
-              await supabase.from("partes_aulas_concluidas").delete().eq("id_do_curso", numericId);
+              const { data: partesRows } = await supabaseGeral
+                .from("partes_aulas")
+                .select("id")
+                .eq("id_do_curso", numericId);
+              const parteIds = (partesRows || []).map((r: any) => r.id).filter(Boolean);
+              if (parteIds.length > 0) {
+                await supabaseGeral.from("partes_aulas_concluidas").delete().in("id_da_parte", parteIds);
+              }
             } catch {}
             try {
-              await supabase.from("partes_aulas").delete().eq("id_do_curso", numericId);
+              await supabaseGeral.from("partes_aulas").delete().eq("id_do_curso", numericId);
             } catch {}
             try {
-              await supabase.from("aulas_cursos").delete().eq("id_do_curso", numericId);
+              await supabaseGeral.from("aula_cursos").delete().eq("id_do_curso", numericId);
             } catch {}
             try {
-              await supabase.from("aulas_dos_cursos").delete().eq("id_do_curso", numericId);
+              await supabaseGeral.from("cursos_concluidos").delete().eq("id_do_curso", numericId);
             } catch {}
             try {
-              await supabase.from("modulos").delete().eq("id_do_curso", numericId);
-            } catch {}
-            try {
-              await supabase.from("progresso").delete().eq("id_do_curso", numericId);
-            } catch {}
-            try {
-              await supabase.from("cursos_concluidos").delete().eq("id_do_curso", numericId);
-            } catch {}
-            try {
-              await supabase.from("cursos").delete().eq("id", numericId);
+              await supabaseGeral.from("cursos").delete().eq("id", numericId);
             } catch {}
           }
-          try {
-            await supabase.from("courses").delete().eq("id", course.id);
-          } catch {}
         }
 
         try {
-          await supabase.from("trilha_de_estudo").delete().eq("id", targetTrilhaId);
-        } catch {}
-        try {
-          await supabase.from("trilhas").delete().eq("id", targetTrilhaId);
+          await supabaseGeral.from("trilha_de_estudo").delete().eq("id", targetTrilhaId);
         } catch {}
       }
 
@@ -4496,13 +3969,13 @@ export default function App() {
       setSelectedCourse(updatedCourse);
     }
 
-    if (supabase) {
+    if (supabaseGeral) {
       for (let i = 0; i < newModules.length; i++) {
         const mod = newModules[i];
         if (mod.aulaId) {
           try {
-            await supabase.from("aulas_cursos").update({
-              numero_aula: i + 1
+            await supabaseGeral.from("aula_cursos").update({
+              numero_da_aula: i + 1
             }).eq("id", mod.aulaId);
           } catch (err) {
             console.error("Erro ao atualizar ordem da aula:", err);
@@ -4539,13 +4012,13 @@ export default function App() {
       setSelectedCourse(updatedCourse);
     }
 
-    if (supabase) {
+    if (supabaseGeral) {
       for (let i = 0; i < newLessons.length; i++) {
         const p = newLessons[i];
         const parteId = p.id || p.parteDb?.id;
         if (parteId && typeof parteId === "number") {
           try {
-            await supabase.from("partes_aulas").update({
+            await supabaseGeral.from("partes_aulas").update({
               numero_da_parte: i + 1
             }).eq("id", parteId);
           } catch (err) {
@@ -4590,10 +4063,10 @@ export default function App() {
       setSelectedCourse(updatedCourse);
     }
 
-    if (supabase && editingAula.aulaId) {
+    if (supabaseGeral && editingAula.aulaId) {
       try {
-        await supabase.from("aulas_cursos").update({
-          titulo_aula: editAulaTitle.trim()
+        await supabaseGeral.from("aula_cursos").update({
+          titulo_da_aula: editAulaTitle.trim()
         }).eq("id", editingAula.aulaId);
       } catch (err) {
         console.error("Erro ao atualizar título da aula no Supabase:", err);
@@ -4622,12 +4095,12 @@ export default function App() {
       setSelectedCourse(updatedCourse);
     }
 
-    if (supabase && targetAula.aulaId) {
+    if (supabaseGeral && targetAula.aulaId) {
       try {
-        await supabase.from("partes_aulas").delete().eq("id_aula", targetAula.aulaId);
+        await supabaseGeral.from("partes_aulas").delete().eq("id_da_aula", targetAula.aulaId);
       } catch {}
       try {
-        await supabase.from("aulas_cursos").delete().eq("id", targetAula.aulaId);
+        await supabaseGeral.from("aula_cursos").delete().eq("id", targetAula.aulaId);
       } catch {}
     }
 
@@ -4695,7 +4168,7 @@ export default function App() {
       console.error("Erro ao salvar curso no localStorage:", err);
     }
 
-    if (supabase) {
+    if (supabaseGeral) {
       try {
         const payload: any = {
           nome_do_curso: newCourseTitle.trim(),
@@ -4708,7 +4181,7 @@ export default function App() {
           payload.id_trilha = targetTrilhaId;
         }
 
-        let { data: insertedC, error: cErr } = await supabase
+        let { data: insertedC, error: cErr } = await supabaseGeral
           .from("cursos")
           .insert(payload)
           .select()
@@ -4722,39 +4195,29 @@ export default function App() {
             categoria: categoryName
           };
           if (targetTrilhaId) fallbackPayload.id_trilha = targetTrilhaId;
-          const res = await supabase.from("cursos").insert(fallbackPayload).select().maybeSingle();
+          const res = await supabaseGeral.from("cursos").insert(fallbackPayload).select().maybeSingle();
           if (!res.error && res.data) insertedC = res.data;
         }
 
         if (insertedC?.id) {
-          // Cria Aula 1 na tabela oficial aulas_cursos
-          const { data: newAulaRow } = await supabase.from("aulas_cursos").insert({
+          // Cria Aula 1 na tabela oficial geral.aula_cursos
+          const { data: newAulaRow } = await supabaseGeral.from("aula_cursos").insert({
             id_do_curso: insertedC.id,
-            titulo_aula: "Aula 1: Conceito Inicial",
-            numero_aula: 1
+            titulo_da_aula: "Aula 1: Conceito Inicial",
+            numero_da_aula: 1
           }).select().maybeSingle();
 
           if (newAulaRow?.id) {
-            // Cria Parte 1 na tabela oficial partes_aulas
-            await supabase.from("partes_aulas").insert({
+            // Cria Parte 1 na tabela oficial geral.partes_aulas
+            await supabaseGeral.from("partes_aulas").insert({
               id_do_curso: insertedC.id,
-              id_aula: newAulaRow.id,
+              id_da_aula: newAulaRow.id,
               numero_da_parte: 1,
               nome_da_parte: `Parte 1: Apresentação de ${newCourseTitle.trim()}`,
               conteudo: `# ${newCourseTitle.trim()} - Introdução\n\nBem-vindo a este novo curso da plataforma.`
             });
           }
         }
-
-        // Tentar inserir também na tabela legada 'courses' se existir
-        try {
-          await supabase.from("courses").insert({
-            title: newCourseTitle.trim(),
-            description: newCourseDescription.trim(),
-            category: categoryName,
-            is_custom: true
-          });
-        } catch (legacyErr) {}
 
         // Recarregar dados diretamente do Supabase
         await loadDataFromSupabase(user);
@@ -4843,29 +4306,39 @@ export default function App() {
         } catch (err) {}
       }
 
-      // 3. Cascade deletion in Supabase (cursos, aulas_dos_cursos, progresso)
-      if (supabase) {
-        if (!isNaN(numericId)) {
-          try {
-            await supabase.from("aulas_dos_cursos").delete().eq("id_do_curso", numericId);
-          } catch (err) {
-            console.error("Erro ao remover aulas do curso:", err);
+      // 3. Cascade deletion in Supabase (partes_aulas_concluidas, partes_aulas, aula_cursos, cursos_concluidos, cursos)
+      if (supabaseGeral && !isNaN(numericId)) {
+        try {
+          const { data: partesRows } = await supabaseGeral
+            .from("partes_aulas")
+            .select("id")
+            .eq("id_do_curso", numericId);
+          const parteIds = (partesRows || []).map((r: any) => r.id).filter(Boolean);
+          if (parteIds.length > 0) {
+            await supabaseGeral.from("partes_aulas_concluidas").delete().in("id_da_parte", parteIds);
           }
-          try {
-            await supabase.from("progresso").delete().eq("id_do_curso", numericId);
-          } catch (err) {
-            console.error("Erro ao remover progresso do curso:", err);
-          }
-          try {
-            await supabase.from("cursos").delete().eq("id", numericId);
-          } catch (err) {
-            console.error("Erro ao remover curso da tabela 'cursos':", err);
-          }
+        } catch (err) {
+          console.error("Erro ao remover conclusões de partes do curso:", err);
         }
         try {
-          await supabase.from("courses").delete().eq("id", targetCourseId);
+          await supabaseGeral.from("partes_aulas").delete().eq("id_do_curso", numericId);
         } catch (err) {
-          console.error("Erro ao remover da tabela 'courses':", err);
+          console.error("Erro ao remover partes do curso:", err);
+        }
+        try {
+          await supabaseGeral.from("aula_cursos").delete().eq("id_do_curso", numericId);
+        } catch (err) {
+          console.error("Erro ao remover aulas do curso:", err);
+        }
+        try {
+          await supabaseGeral.from("cursos_concluidos").delete().eq("id_do_curso", numericId);
+        } catch (err) {
+          console.error("Erro ao remover conclusões do curso:", err);
+        }
+        try {
+          await supabaseGeral.from("cursos").delete().eq("id", numericId);
+        } catch (err) {
+          console.error("Erro ao remover curso da tabela 'cursos':", err);
         }
       }
 
@@ -4927,11 +4400,11 @@ export default function App() {
     } catch (err) {}
 
     // Update Supabase
-    if (supabase) {
+    if (supabaseGeral) {
       const numericId = parseInt(editingCourse.id.replace("curso-db-", ""), 10);
       if (!isNaN(numericId)) {
         try {
-          await supabase.from("cursos").update({
+          await supabaseGeral.from("cursos").update({
             nome_do_curso: editCourseTitle.trim(),
             descricao: editCourseDescription.trim(),
             categoria: editCourseCategory.trim(),
@@ -4972,23 +4445,23 @@ export default function App() {
         ]
       };
 
-      // Inserir na tabela oficial aulas_cursos no Supabase
-      if (supabase) {
+      // Inserir na tabela oficial geral.aula_cursos no Supabase
+      if (supabaseGeral) {
         const numericId = parseInt(moduleLessonCourse.id.replace("curso-db-", ""), 10);
         if (!isNaN(numericId)) {
           try {
-            const { data: newAulaRow } = await supabase.from("aulas_cursos").insert({
+            const { data: newAulaRow } = await supabaseGeral.from("aula_cursos").insert({
               id_do_curso: numericId,
-              titulo_aula: addModuleTitle.trim(),
-              numero_aula: (moduleLessonCourse.modules || []).length + 1
+              titulo_da_aula: addModuleTitle.trim(),
+              numero_da_aula: (moduleLessonCourse.modules || []).length + 1
             }).select().maybeSingle();
 
             if (newAulaRow?.id) {
               newModuleObj.aulaId = newAulaRow.id;
-              // Cria a primeira parte inicial na tabela partes_aulas
-              await supabase.from("partes_aulas").insert({
+              // Cria a primeira parte inicial na tabela geral.partes_aulas
+              await supabaseGeral.from("partes_aulas").insert({
                 id_do_curso: numericId,
-                id_aula: newAulaRow.id,
+                id_da_aula: newAulaRow.id,
                 numero_da_parte: 1,
                 nome_da_parte: `Parte 1: Introdução a ${addModuleTitle.trim()}`,
                 conteudo: `# ${addModuleTitle.trim()}\n\nConteúdo inicial da aula.`
@@ -5020,16 +4493,16 @@ export default function App() {
         quiz: []
       };
 
-      // Inserir na tabela oficial partes_aulas no Supabase
-      if (supabase) {
+      // Inserir na tabela oficial geral.partes_aulas no Supabase
+      if (supabaseGeral) {
         const numericId = parseInt(moduleLessonCourse.id.replace("curso-db-", ""), 10);
         if (!isNaN(numericId)) {
           try {
             const targetAula = moduleLessonCourse.modules?.[selectedTargetModuleIndex];
             const targetAulaId = (targetAula as any)?.aulaId || (selectedTargetModuleIndex + 1);
-            const { data: newParteRow } = await supabase.from("partes_aulas").insert({
+            const { data: newParteRow } = await supabaseGeral.from("partes_aulas").insert({
               id_do_curso: numericId,
-              id_aula: targetAulaId,
+              id_da_aula: targetAulaId,
               numero_da_parte: (targetAula?.lessons?.length || 0) + 1,
               nome_da_parte: addLessonTitle.trim(),
               conteudo: addLessonContent.trim() || `# ${addLessonTitle.trim()}\n\nConteúdo escrito referente à parte **${addLessonTitle.trim()}**.`
@@ -5384,24 +4857,12 @@ export default function App() {
       });
 
       // Sync course completion to Supabase
-      if (user && supabase) {
+      if (user && supabaseGeral) {
         try {
           const userMat = extractMatricula((user as any)?.matricula || user.id || "", allUsers);
           const numericCourseId = parseInt(course.id.replace("curso-db-", ""), 10);
-          if (!isNaN(numericCourseId)) {
-            await supabase.from("progresso").upsert({
-              matricula_usuario: userMat,
-              id_do_usuario: user.id,
-              id_do_curso: numericCourseId,
-              total_de_aulas: 10,
-              aulas_concluidas: 10,
-              porcentagem: 100,
-              status_do_curso: "Concluído"
-            });
-          }
-
           const validNumCourseId = !isNaN(numericCourseId) ? numericCourseId : (Math.abs(course.id.split('').reduce((acc, c) => acc + c.charCodeAt(0), 0)) || 1);
-          await supabase.from("cursos_concluidos").insert({
+          await supabaseGeral.from("cursos_concluidos").insert({
             matricula_usuario: userMat,
             id_do_curso: validNumCourseId
           });
@@ -5451,16 +4912,15 @@ export default function App() {
         await checkAndCompleteCourse(currentCourseObj, updatedLessons);
       }
 
-      // Sync completion to Supabase (partes_aulas_concluidas and aulas_concluidas)
-      if (user && supabase) {
+      // Sync completion to Supabase (geral.partes_aulas_concluidas)
+      if (user && supabaseGeral) {
         try {
           const userMat = extractMatricula((user as any)?.matricula || user.id || "", allUsers);
           const parteId = lessonObj?.id ? parseInt(String(lessonObj.id), 10) : lessonDbId;
 
           if (userMat && parteId) {
-            // 1. Salvar na tabela oficial partes_aulas_concluidas
             try {
-              const { data: existingParte } = await supabase
+              const { data: existingParte } = await supabaseGeral
                 .from("partes_aulas_concluidas")
                 .select("id")
                 .eq("matricula_usuario", userMat)
@@ -5469,7 +4929,7 @@ export default function App() {
                 .maybeSingle();
 
               if (!existingParte) {
-                await supabase.from("partes_aulas_concluidas").insert({
+                await supabaseGeral.from("partes_aulas_concluidas").insert({
                   matricula_usuario: userMat,
                   id_da_parte: parteId,
                   data_da_conclusao: new Date().toISOString()
@@ -5478,24 +4938,6 @@ export default function App() {
             } catch (errParte) {
               console.warn("Aviso ao salvar em partes_aulas_concluidas:", errParte);
             }
-
-            // 2. Salvar na tabela legada aulas_concluidas para retrocompatibilidade
-            try {
-              const { data: existingAula } = await supabase
-                .from("aulas_concluidas")
-                .select("id")
-                .eq("matricula_usuario", userMat)
-                .eq("id_da_aula", parteId)
-                .limit(1)
-                .maybeSingle();
-
-              if (!existingAula) {
-                await supabase.from("aulas_concluidas").insert({
-                  matricula_usuario: userMat,
-                  id_da_aula: parteId
-                });
-              }
-            } catch {}
           }
         } catch (err) {
           console.error("Erro ao sincronizar conclusão da parte no Supabase:", err);
@@ -5514,11 +4956,11 @@ export default function App() {
 
   // Helper: Save custom generated course to Supabase
   const saveCustomCourseToSupabase = async (course: Course) => {
-    if (!user || !supabase) return;
+    if (!user || !supabaseGeral) return;
     try {
-      // 1. Insert into 'cursos' table
+      // 1. Insert into 'geral.cursos' table
       const totalAulas = course.modules.reduce((acc, m) => acc + m.lessons.length, 0);
-      const { data: insertedC, error: cErr } = await supabase
+      const { data: insertedC, error: cErr } = await supabaseGeral
         .from("cursos")
         .insert({
           nome_do_curso: course.title,
@@ -5531,39 +4973,39 @@ export default function App() {
         .maybeSingle();
 
       if (!cErr && insertedC) {
-        let lessonCounter = 1;
+        let aulaCounter = 1;
         for (const mod of course.modules) {
-          for (const les of mod.lessons) {
-            const firstQuiz = les.quiz?.[0];
-            const currentNum = lessonCounter++;
-            await supabase.from("aulas_dos_cursos").insert({
+          const { data: aulaRow } = await supabaseGeral
+            .from("aula_cursos")
+            .insert({
               id_do_curso: insertedC.id,
-              numero_da_aula: currentNum,
-              aula: currentNum,
-              nome_da_aula: les.title,
-              conteudo: les.content,
-              nome_do_teste: firstQuiz?.question || null,
-              alternativa_a: firstQuiz?.options?.[0] || null,
-              alternativa_b: firstQuiz?.options?.[1] || null,
-              alternativa_c: firstQuiz?.options?.[2] || null,
-              alternativa_d: firstQuiz?.options?.[3] || null,
-              alternativa_certa: firstQuiz?.correctAnswer !== undefined ? ["A", "B", "C", "D"][firstQuiz.correctAnswer] : null
-            });
+              titulo_da_aula: mod.title || `Aula ${aulaCounter}`,
+              numero_da_aula: aulaCounter++
+            })
+            .select()
+            .maybeSingle();
+
+          if (aulaRow?.id) {
+            let parteCounter = 1;
+            for (const les of mod.lessons) {
+              const firstQuiz = les.quiz?.[0];
+              await supabaseGeral.from("partes_aulas").insert({
+                id_do_curso: insertedC.id,
+                id_da_aula: aulaRow.id,
+                numero_da_parte: parteCounter++,
+                nome_da_parte: les.title,
+                conteudo: les.content,
+                nome_do_teste: firstQuiz?.question || null,
+                alternativa_a: firstQuiz?.options?.[0] || null,
+                alternativa_b: firstQuiz?.options?.[1] || null,
+                alternativa_c: firstQuiz?.options?.[2] || null,
+                alternativa_d: firstQuiz?.options?.[3] || null,
+                alternativa_certa: firstQuiz?.correctAnswer !== undefined ? ["A", "B", "C", "D"][firstQuiz.correctAnswer] : null
+              });
+            }
           }
         }
       }
-
-      // 2. Insert into legacy 'courses' for fallback compatibility
-      try {
-        await supabase.from("courses").insert({
-          id: course.id,
-          title: course.title,
-          description: course.description,
-          category: course.category,
-          is_custom: true,
-          user_id: user.id
-        });
-      } catch {}
     } catch (err) {
       console.error("Erro ao salvar curso customizado no Supabase:", err);
     }
@@ -5734,19 +5176,16 @@ export default function App() {
       ...stats,
       name: newName
     });
-    if (user && supabase) {
+    if (user && supabaseGeral) {
       const userMat = extractMatricula((user as any)?.matricula || user.id || "", allUsers);
       try {
-        const { error: uErr } = await supabase.from("usuarios").update({ nome: newName }).eq("matricula", userMat);
-        if (uErr && user.email) await supabase.from("usuarios").update({ nome: newName }).eq("email", user.email);
-        try {
-          if (accountType === "administrador" || accountType === "instrutor") {
-            await supabase.from("perfis").update({ name: newName }).eq("matricula_usuario", userMat);
-          }
-        } catch {}
-        await supabase.auth.updateUser({
-          data: { nome: newName, name: newName }
-        });
+        const { error: uErr } = await supabaseGeral.from("usuarios").update({ nome: newName }).eq("matricula", userMat);
+        if (uErr && user.email) await supabaseGeral.from("usuarios").update({ nome: newName }).eq("email", user.email);
+        if (supabase) {
+          await supabase.auth.updateUser({
+            data: { nome: newName, name: newName }
+          });
+        }
       } catch (err) {
         console.error("Erro ao atualizar nome do aluno no Supabase:", err);
       }
@@ -5911,7 +5350,7 @@ export default function App() {
             console.warn("Aviso na atualização do Supabase Auth:", authError.message);
           }
 
-          // Atualiza na tabela 'usuarios'
+          // Atualiza na tabela 'geral.usuarios'
           const userMat = extractMatricula((user as any)?.matricula || user.id || "", allUsers);
           const dbUpdates: any = { nome: pendingProfileChanges.name };
           if (pendingProfileChanges.email !== currentEmail) {
@@ -5920,19 +5359,10 @@ export default function App() {
           if (pendingProfileChanges.password) {
             dbUpdates.senha = scramblePassword(pendingProfileChanges.password);
           }
-          const { error: uErr } = await supabase.from("usuarios").update(dbUpdates).eq("matricula", userMat);
+          const { error: uErr } = await supabaseGeral.from("usuarios").update(dbUpdates).eq("matricula", userMat);
           if (uErr && (currentEmail || pendingProfileChanges.email)) {
-            await supabase.from("usuarios").update(dbUpdates).eq("email", pendingProfileChanges.email || currentEmail);
+            await supabaseGeral.from("usuarios").update(dbUpdates).eq("email", pendingProfileChanges.email || currentEmail);
           }
-
-          try {
-            if (accountType === "administrador" || accountType === "instrutor") {
-              await supabase.from("perfis").update({
-                name: pendingProfileChanges.name,
-                ...(pendingProfileChanges.email !== currentEmail ? { email: pendingProfileChanges.email } : {})
-              }).eq("matricula_usuario", userMat);
-            }
-          } catch {}
         } catch (dbErr) {
           console.error("Erro ao sincronizar dados no Supabase:", dbErr);
         }
@@ -6362,23 +5792,6 @@ export default function App() {
                       setAppealError(null);
                       try {
                         const protocolNumber = `REC-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
-
-                        try {
-                          if (supabase) {
-                            await supabase.from("suporte_ouvidoria").insert({
-                              protocolo: protocolNumber,
-                              user_id: blockedAccountInfo?.id || null,
-                              nome: blockedAccountInfo?.name || "Usuário",
-                              email: blockedAccountInfo?.email || "",
-                              motivo_bloqueio: blockedAccountInfo?.motivo || "",
-                              justificativa: appealExplanation.trim(),
-                              status: "Em Análise",
-                              criado_em: new Date().toISOString()
-                            });
-                          }
-                        } catch (dbErr) {
-                          console.warn("Tabela suporte_ouvidoria (opcional):", dbErr);
-                        }
 
                         // Gravar EXCLUSIVAMENTE na tabela atendimentos do banco Supabase (usando matricula_usuario)
                         const clientAtend = getAtendimentoClient();

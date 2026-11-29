@@ -2,10 +2,7 @@ import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { getProtectedAtendimentoEndpoint, getProtectedAtendimentoSecret } from "./securityCipher";
 
 /**
- * Cliente Supabase DEDICADO e EXCLUSIVO para a Central de Atendimento.
- * 
- * Este cliente é 100% isolado do projeto principal de login, alunos e cursos.
- * As credenciais são carregadas do cofre seguro criptografado em runtime.
+ * Cliente Supabase DEDICADO para a Central de Atendimento (schema: geral).
  */
 
 let atendimentoUrl = getProtectedAtendimentoEndpoint();
@@ -36,6 +33,10 @@ export const supabaseAtendimento: SupabaseClient | null = isSupabaseAtendimentoC
     })
   : null;
 
-export const getAtendimentoClient = (): SupabaseClient | null => {
-  return supabaseAtendimento;
+export const supabaseAtendimentoGeral = supabaseAtendimento
+  ? supabaseAtendimento.schema("geral")
+  : null;
+
+export const getAtendimentoClient = () => {
+  return supabaseAtendimentoGeral;
 };

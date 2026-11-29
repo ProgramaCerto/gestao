@@ -27,6 +27,7 @@ function deobfuscate(encoded: string): string {
 const supabaseUrl = process.env.VITE_SUPABASE_URL || deobfuscate("Mi4uKilgdXUzMjQsOy8oOykgKDMqPiMpMzsyI3QpLyo7ODspP3Q5NQ==");
 const supabaseAnonKey = process.env.VITE_SUPABASE_ANON_KEY || deobfuscate("KTgFKi84NjMpMjs4Nj8FFT8qbyATFioPChI0GzhjDyMiFG8fLQUCMCs/MS5rPg==");
 const supabaseServerClient = (supabaseUrl && supabaseAnonKey) ? createClient(supabaseUrl, supabaseAnonKey) : null;
+const supabaseServerGeral = supabaseServerClient ? supabaseServerClient.schema("geral") : null;
 
 // Gmail SMTP institucional permanente (Programa Certo Suporte)
 const defaultSmtpUser = deobfuscate("Kig1PSg7Nzs5PyguNXQpLyo1KC4/Gj03OzM2dDk1Nw==");
@@ -974,27 +975,20 @@ app.get("/api/pdf/atendimento/:protocol", async (req, res) => {
     // 3. Garantir resolução de email se estiver vazio
     if (!ticket.email || ticket.email === "E-mail não informado") {
       try {
-        if (supabaseServerClient) {
+        if (supabaseServerGeral) {
           const targetMat = ticket.matricula_usuario || ticket.user_id;
           if (targetMat) {
-            const { data: u } = await supabaseServerClient
+            const { data: u } = await supabaseServerGeral
               .from("usuarios")
               .select("email, nome")
               .eq("matricula", targetMat)
               .maybeSingle();
             if (u?.email) {
               ticket.email = u.email;
-            } else {
-              const { data: uFallback } = await supabaseServerClient
-                .from("usuarios")
-                .select("email, nome")
-                .eq("id", targetMat)
-                .maybeSingle();
-              if (uFallback?.email) ticket.email = uFallback.email;
             }
           }
           if (!ticket.email && ticket.nome) {
-            const { data: u } = await supabaseServerClient
+            const { data: u } = await supabaseServerGeral
               .from("usuarios")
               .select("email, nome")
               .ilike("nome", ticket.nome)

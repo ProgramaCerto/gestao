@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { AtendimentoItem } from "../App";
 import { getAtendimentoClient } from "../lib/supabaseAtendimento";
-import { supabase } from "../lib/supabase";
+import { supabaseGeral } from "../lib/supabase";
 import { generateTicketPdf, generateTicketPdfBlobUrl, openTicketPdfInBrowser, printTicketsInBrowser } from "../lib/generateTicketPdf";
 import { LOGO_PROGRAMA_CERTO_URL } from "../lib/logoBase64";
 
@@ -55,9 +55,9 @@ export const TicketPdfView: React.FC<TicketPdfViewProps> = ({
         let t = { ...initialTicket };
         const rawMat = t.matricula_usuario || t.user_id || t.id_do_usuario;
         // Se faltar email, busca no usuarios
-        if (!t.email?.trim() && (rawMat || t.nome) && supabase) {
+        if (!t.email?.trim() && (rawMat || t.nome) && supabaseGeral) {
           try {
-            const { data: usr } = await supabase
+            const { data: usr } = await supabaseGeral
               .from("usuarios")
               .select("email, nome, matricula")
               .or(`matricula.eq.${rawMat || "000000"},nome.ilike.${t.nome}`)
@@ -95,9 +95,9 @@ export const TicketPdfView: React.FC<TicketPdfViewProps> = ({
           if (found && isMounted) {
             let t = { ...found };
             const rawMat = t.matricula_usuario || t.user_id || t.id_do_usuario;
-            if (!t.email?.trim() && (rawMat || t.nome) && supabase) {
+            if (!t.email?.trim() && (rawMat || t.nome) && supabaseGeral) {
               try {
-                const { data: usr } = await supabase
+                const { data: usr } = await supabaseGeral
                   .from("usuarios")
                   .select("email, nome, matricula")
                   .or(`matricula.eq.${rawMat || "000000"},nome.ilike.${t.nome}`)
@@ -135,9 +135,9 @@ export const TicketPdfView: React.FC<TicketPdfViewProps> = ({
             let userEmail = data.email || "";
             const dbMat = data.matricula_usuario || data.id_do_usuario || data.user_id || "";
             // Buscar email correspondente na tabela usuarios
-            if (!userEmail && (dbMat || data.nome) && supabase) {
+            if (!userEmail && (dbMat || data.nome) && supabaseGeral) {
               try {
-                const { data: usr } = await supabase
+                const { data: usr } = await supabaseGeral
                   .from("usuarios")
                   .select("email, nome, matricula")
                   .or(`matricula.eq.${dbMat || "000000"},nome.ilike.${data.nome}`)

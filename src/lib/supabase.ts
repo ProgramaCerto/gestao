@@ -30,3 +30,8 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
       }
     })
   : null;
+
+// Clientes por schema conforme o novo banco PostgreSQL/Supabase
+export const supabaseGeral = supabase ? supabase.schema("geral") : null;
+export const supabaseEstudio = supabase ? supabase.schema("estudio") : null;
+export const supabaseAssinaturas = supabase ? supabase.schema("assinaturas") : null;
