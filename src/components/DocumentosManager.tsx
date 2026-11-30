@@ -938,36 +938,49 @@ function DocumentContentEditor({
           </button>
         </div>
 
-        {isPreviewOpen ? (
-          <div className="animate-in fade-in zoom-in-98 duration-150">
-            <SulfiteDocumentSheet
-              titulo={docTitulo}
-              tamanhoTitulo={docTamanhoTitulo}
-              estiloTitulo={docEstiloTitulo}
-              alinhamentoTitulo={docAlinhamentoTitulo}
-              conteudo={docConteudo}
-              tamanhoConteudo={docTamanhoConteudo}
-              alinhamentoConteudo={docAlinhamentoConteudo}
-              estiloConteudo={docEstiloConteudo}
-              incluirAssinaturaProgramaCerto={incluirAssinaturaProgramaCerto}
-              incluirAssinaturaCordenacao={incluirAssinaturaCordenacao}
-              incluirCampoAssinaturaAluno={incluirCampoAssinaturaAluno}
-            />
-          </div>
-        ) : (
-          <div
-            onClick={() => setIsPreviewOpen(true)}
-            className="p-3.5 bg-zinc-50 hover:bg-blue-50/50 border border-dashed border-zinc-300 hover:border-blue-300 rounded-2xl flex items-center justify-between text-xs text-zinc-500 hover:text-zinc-700 transition-all cursor-pointer select-none"
-          >
-            <span className="flex items-center gap-2">
-              <FileText className="w-4 h-4 text-zinc-400" />
-              <span>A folha A4 está recolhida. Clique em <strong>Ver / Abrir</strong> para visualizar a folha formatada.</span>
-            </span>
-            <span className="font-bold text-[#0b439c] text-xs shrink-0 flex items-center gap-1">
-              Abrir Folha <ChevronRight className="w-3.5 h-3.5" />
-            </span>
-          </div>
-        )}
+        <AnimatePresence mode="wait">
+          {isPreviewOpen ? (
+            <motion.div
+              key="preview-open"
+              initial={{ opacity: 0, y: 8, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.99 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <SulfiteDocumentSheet
+                titulo={docTitulo}
+                tamanhoTitulo={docTamanhoTitulo}
+                estiloTitulo={docEstiloTitulo}
+                alinhamentoTitulo={docAlinhamentoTitulo}
+                conteudo={docConteudo}
+                tamanhoConteudo={docTamanhoConteudo}
+                alinhamentoConteudo={docAlinhamentoConteudo}
+                estiloConteudo={docEstiloConteudo}
+                incluirAssinaturaProgramaCerto={incluirAssinaturaProgramaCerto}
+                incluirAssinaturaCordenacao={incluirAssinaturaCordenacao}
+                incluirCampoAssinaturaAluno={incluirCampoAssinaturaAluno}
+              />
+            </motion.div>
+          ) : (
+            <motion.div
+              key="preview-closed"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              onClick={() => setIsPreviewOpen(true)}
+              className="p-3.5 bg-zinc-50 hover:bg-blue-50/50 border border-dashed border-zinc-300 hover:border-blue-300 rounded-2xl flex items-center justify-between text-xs text-zinc-500 hover:text-zinc-700 transition-all cursor-pointer select-none"
+            >
+              <span className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-zinc-400" />
+                <span>A folha A4 está recolhida. Clique em <strong>Ver / Abrir</strong> para visualizar a folha formatada.</span>
+              </span>
+              <span className="font-bold text-[#0b439c] text-xs shrink-0 flex items-center gap-1">
+                Abrir Folha <ChevronRight className="w-3.5 h-3.5" />
+              </span>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );
@@ -2246,8 +2259,16 @@ export function DocumentosManager({
       {/* ========================================================================= */}
       {/* TELA A: FORMULÁRIO DE CRIAÇÃO / EDIÇÃO DE DOCUMENTO                       */}
       {/* ========================================================================= */}
+      <AnimatePresence mode="wait">
       {viewMode === "create_doc" && (
-        <div className="bg-white rounded-3xl border border-zinc-200/80 shadow-sm overflow-hidden animate-in fade-in duration-150">
+        <motion.div
+          key="view-create-doc"
+          initial={{ opacity: 0, y: 14, scale: 0.99 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -10, scale: 0.99 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="bg-white rounded-3xl border border-zinc-200/80 shadow-sm overflow-hidden"
+        >
           <div className="p-6 border-b border-zinc-200 flex items-center justify-between bg-zinc-50/70">
             <div className="flex items-center gap-3">
               <button
@@ -2311,55 +2332,63 @@ export function DocumentosManager({
               </div>
 
               {/* Dropdown de sugestões e criação de pasta */}
-              {isFolderDropdownOpen && (
-                <div className="bg-white border border-zinc-200 rounded-xl shadow-lg overflow-hidden max-h-56 overflow-y-auto divide-y divide-zinc-100 z-20">
-                  {/* Opção: Fora de Pasta */}
-                  <div
-                    onClick={() => {
-                      setDocPastaId(null);
-                      setFolderInputText("");
-                      setIsFolderDropdownOpen(false);
-                    }}
-                    className="p-3 text-xs font-bold text-zinc-600 hover:bg-zinc-100 cursor-pointer flex items-center justify-between"
+              <AnimatePresence>
+                {isFolderDropdownOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                    className="bg-white border border-zinc-200 rounded-xl shadow-lg overflow-hidden max-h-56 overflow-y-auto divide-y divide-zinc-100 z-20"
                   >
-                    <span>(Sem pasta - Deixar fora de pasta)</span>
-                    {docPastaId === null && <Check className="w-4 h-4 text-[#0b439c]" />}
-                  </div>
-
-                  {/* Pastas Encontradas */}
-                  {matchedFoldersForInput.map((f) => (
+                    {/* Opção: Fora de Pasta */}
                     <div
-                      key={f.id}
                       onClick={() => {
-                        setDocPastaId(f.id);
-                        setFolderInputText(f.nome);
+                        setDocPastaId(null);
+                        setFolderInputText("");
                         setIsFolderDropdownOpen(false);
                       }}
-                      className="p-3 text-xs font-bold text-zinc-800 hover:bg-blue-50 cursor-pointer flex items-center justify-between"
+                      className="p-3 text-xs font-bold text-zinc-600 hover:bg-zinc-100 cursor-pointer flex items-center justify-between transition-colors"
                     >
-                      <div className="flex items-center gap-2">
-                        <Folder className="w-3.5 h-3.5 text-blue-600" />
-                        <span>{f.nome}</span>
-                      </div>
-                      {docPastaId === f.id && <Check className="w-4 h-4 text-[#0b439c]" />}
+                      <span>(Sem pasta - Deixar fora de pasta)</span>
+                      {docPastaId === null && <Check className="w-4 h-4 text-[#0b439c]" />}
                     </div>
-                  ))}
 
-                  {/* Se digitou algo e não existe pasta com esse nome exato: Botão Criar Pasta */}
-                  {folderInputText.trim() && !hasExactFolderMatch && (
-                    <div className="p-2.5 bg-blue-50/70 border-t border-blue-100">
-                      <button
-                        type="button"
-                        onClick={handleCreateFolderFromInput}
-                        className="w-full px-3.5 py-2 bg-[#0b439c] hover:bg-blue-800 text-white rounded-lg font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                    {/* Pastas Encontradas */}
+                    {matchedFoldersForInput.map((f) => (
+                      <div
+                        key={f.id}
+                        onClick={() => {
+                          setDocPastaId(f.id);
+                          setFolderInputText(f.nome);
+                          setIsFolderDropdownOpen(false);
+                        }}
+                        className="p-3 text-xs font-bold text-zinc-800 hover:bg-blue-50 cursor-pointer flex items-center justify-between transition-colors"
                       >
-                        <FolderPlus className="w-3.5 h-3.5" />
-                        <span>Criar pasta: "{folderInputText.trim()}"</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+                        <div className="flex items-center gap-2">
+                          <Folder className="w-3.5 h-3.5 text-blue-600" />
+                          <span>{f.nome}</span>
+                        </div>
+                        {docPastaId === f.id && <Check className="w-4 h-4 text-[#0b439c]" />}
+                      </div>
+                    ))}
+
+                    {/* Se digitou algo e não existe pasta com esse nome exato: Botão Criar Pasta */}
+                    {folderInputText.trim() && !hasExactFolderMatch && (
+                      <div className="p-2.5 bg-blue-50/70 border-t border-blue-100">
+                        <button
+                          type="button"
+                          onClick={handleCreateFolderFromInput}
+                          className="w-full px-3.5 py-2 bg-[#0b439c] hover:bg-blue-800 text-white rounded-lg font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
+                        >
+                          <FolderPlus className="w-3.5 h-3.5" />
+                          <span>Criar pasta: "{folderInputText.trim()}"</span>
+                        </button>
+                      </div>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
 
             {/* Configuração de Assinaturas */}
@@ -2451,14 +2480,21 @@ export function DocumentosManager({
               </button>
             </div>
           </form>
-        </div>
+        </motion.div>
       )}
 
       {/* ========================================================================= */}
       {/* TELA B: FORMULÁRIO DE CRIAÇÃO DE PASTA                                    */}
       {/* ========================================================================= */}
       {viewMode === "create_folder" && (
-        <div className="bg-white rounded-3xl border border-zinc-200/80 shadow-sm overflow-hidden animate-in fade-in duration-150">
+        <motion.div
+          key="view-create-folder"
+          initial={{ opacity: 0, y: 14, scale: 0.99 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -10, scale: 0.99 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="bg-white rounded-3xl border border-zinc-200/80 shadow-sm overflow-hidden"
+        >
           <div className="p-6 border-b border-zinc-200 flex items-center justify-between bg-zinc-50/70">
             <div className="flex items-center gap-3">
               <button
@@ -2515,82 +2551,21 @@ export function DocumentosManager({
               </button>
             </div>
           </form>
-        </div>
+        </motion.div>
       )}
-
-      {/* ========================================================================= */}
-      {/* TELA GOOGLE DOCS: PAINEL DE EDIÇÃO ESTILO GOOGLE DOCS COM CABEÇALHO FIXO   */}
-      {/* ========================================================================= */}
-      {viewMode === "google_docs_editor" && (() => {
-        const docToEdit = documents.find((d) => String(d.id) === String(editingDocId));
-        if (docToEdit) {
-          return (
-            <GoogleDocsDocumentEditor
-              key={docToEdit.id}
-              initialDoc={docToEdit}
-              allFolders={folders}
-              onSave={handleSaveGoogleDocsDoc}
-              onCreateFolder={handleCreateFolderInline}
-              onBack={() => {
-                if (typeof window !== "undefined" && window.opener && !window.opener.closed) {
-                  window.close();
-                } else {
-                  if (typeof window !== "undefined") {
-                    window.history.pushState(null, "", "/documentos");
-                  }
-                  setEditingDocId(null);
-                  setViewMode("list");
-                  scrollToTop();
-                }
-              }}
-              onDelete={(docId) => {
-                setDeleteConfirmation({
-                  isOpen: true,
-                  type: "document",
-                  targetId: docId,
-                  title: docToEdit.titulo,
-                });
-              }}
-            />
-          );
-        }
-
-        if (isLoading) {
-          return (
-            <div className="min-h-screen bg-[#eaedf1] flex flex-col items-center justify-center p-6 text-zinc-600 gap-3">
-              <Loader2 className="w-8 h-8 text-[#0b439c] animate-spin" />
-              <span className="text-sm font-bold">Carregando documento para edição...</span>
-            </div>
-          );
-        }
-
-        return (
-          <div className="min-h-screen bg-[#eaedf1] flex flex-col items-center justify-center p-6 text-zinc-600 gap-4">
-            <AlertTriangle className="w-10 h-10 text-amber-500" />
-            <h2 className="text-lg font-black text-zinc-800">Documento não encontrado</h2>
-            <p className="text-xs text-zinc-500">O documento não foi localizado ou ainda está sincronizando com o banco.</p>
-            <button
-              type="button"
-              onClick={() => {
-                if (typeof window !== "undefined") {
-                  window.history.pushState(null, "", "/documentos");
-                }
-                setEditingDocId(null);
-                setViewMode("list");
-              }}
-              className="px-4 py-2 bg-[#0b439c] text-white rounded-xl text-xs font-bold hover:bg-blue-800 cursor-pointer"
-            >
-              Voltar para Documentos
-            </button>
-          </div>
-        );
-      })()}
 
       {/* ========================================================================= */}
       {/* TELA C: VISUALIZAÇÃO E EDIÇÃO DO DOCUMENTO                                */}
       {/* ========================================================================= */}
       {viewMode === "view_doc" && (
-        <div className="bg-white rounded-3xl border border-zinc-200/80 shadow-sm overflow-hidden animate-in fade-in duration-150">
+        <motion.div
+          key="view-doc-detail"
+          initial={{ opacity: 0, y: 14, scale: 0.99 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -10, scale: 0.99 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="bg-white rounded-3xl border border-zinc-200/80 shadow-sm overflow-hidden"
+        >
           <div className="p-6 border-b border-zinc-200 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-zinc-50/70">
             <div className="flex items-center gap-3">
               <button
@@ -2754,51 +2729,59 @@ export function DocumentosManager({
                   />
                 </div>
 
-                {isFolderDropdownOpen && (
-                  <div className="bg-white border border-zinc-200 rounded-xl shadow-lg overflow-hidden max-h-48 overflow-y-auto divide-y divide-zinc-100 z-20">
-                    <div
-                      onClick={() => {
-                        setDocPastaId(null);
-                        setFolderInputText("");
-                        setIsFolderDropdownOpen(false);
-                      }}
-                      className="p-2 text-xs font-bold text-zinc-600 hover:bg-zinc-100 cursor-pointer flex items-center justify-between"
+                <AnimatePresence>
+                  {isFolderDropdownOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                      transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                      className="bg-white border border-zinc-200 rounded-xl shadow-lg overflow-hidden max-h-48 overflow-y-auto divide-y divide-zinc-100 z-20"
                     >
-                      <span>(Sem pasta - Fora de pasta)</span>
-                      {docPastaId === null && <Check className="w-3.5 h-3.5 text-[#0b439c]" />}
-                    </div>
-
-                    {matchedFoldersForInput.map((f) => (
                       <div
-                        key={f.id}
                         onClick={() => {
-                          setDocPastaId(f.id);
-                          setFolderInputText(f.nome);
+                          setDocPastaId(null);
+                          setFolderInputText("");
                           setIsFolderDropdownOpen(false);
                         }}
-                        className="p-2 text-xs font-bold text-zinc-800 hover:bg-blue-50 cursor-pointer flex items-center justify-between"
+                        className="p-2 text-xs font-bold text-zinc-600 hover:bg-zinc-100 cursor-pointer flex items-center justify-between transition-colors"
                       >
-                        <div className="flex items-center gap-1.5">
-                          <Folder className="w-3.5 h-3.5 text-[#0b439c]" />
-                          <span>{f.nome}</span>
-                        </div>
-                        {docPastaId === f.id && <Check className="w-3.5 h-3.5 text-[#0b439c]" />}
+                        <span>(Sem pasta - Fora de pasta)</span>
+                        {docPastaId === null && <Check className="w-3.5 h-3.5 text-[#0b439c]" />}
                       </div>
-                    ))}
 
-                    {folderInputText.trim() && !hasExactFolderMatch && (
-                      <div className="p-2 bg-blue-50 border-t border-blue-100">
-                        <button
-                          type="button"
-                          onClick={handleCreateFolderFromInput}
-                          className="w-full px-2.5 py-1.5 bg-[#0b439c] text-white rounded text-xs font-bold hover:bg-blue-800 cursor-pointer"
+                      {matchedFoldersForInput.map((f) => (
+                        <div
+                          key={f.id}
+                          onClick={() => {
+                            setDocPastaId(f.id);
+                            setFolderInputText(f.nome);
+                            setIsFolderDropdownOpen(false);
+                          }}
+                          className="p-2 text-xs font-bold text-zinc-800 hover:bg-blue-50 cursor-pointer flex items-center justify-between transition-colors"
                         >
-                          + Criar pasta "{folderInputText.trim()}"
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+                          <div className="flex items-center gap-1.5">
+                            <Folder className="w-3.5 h-3.5 text-[#0b439c]" />
+                            <span>{f.nome}</span>
+                          </div>
+                          {docPastaId === f.id && <Check className="w-3.5 h-3.5 text-[#0b439c]" />}
+                        </div>
+                      ))}
+
+                      {folderInputText.trim() && !hasExactFolderMatch && (
+                        <div className="p-2 bg-blue-50 border-t border-blue-100">
+                          <button
+                            type="button"
+                            onClick={handleCreateFolderFromInput}
+                            className="w-full px-2.5 py-1.5 bg-[#0b439c] text-white rounded text-xs font-bold hover:bg-blue-800 cursor-pointer transition-all active:scale-95"
+                          >
+                            + Criar pasta "{folderInputText.trim()}"
+                          </button>
+                        </div>
+                      )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
 
               {/* Configuração de Assinaturas */}
@@ -2879,14 +2862,21 @@ export function DocumentosManager({
               </div>
             </form>
           )}
-        </div>
+        </motion.div>
       )}
 
       {/* ========================================================================= */}
       {/* TELA PRINCIPAL: LISTA DE PASTAS E DOCUMENTOS FORA DE PASTAS              */}
       {/* ========================================================================= */}
-      {viewMode === "list" && (
-        <>
+      {(viewMode === "list" || viewMode === "google_docs_editor") && (
+        <motion.div
+          key="view-list"
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -10 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="space-y-6"
+        >
           {/* 1. Header Card Principal */}
           <div className="bg-white rounded-3xl border border-zinc-200/80 shadow-sm p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="flex items-start gap-4">
@@ -3002,13 +2992,18 @@ export function DocumentosManager({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {filteredFolders.map((folder) => {
+                {filteredFolders.map((folder, fIdx) => {
                   const count = getFolderCount(folder.id);
                   return (
-                    <div
+                    <motion.div
                       key={folder.id}
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.2, delay: Math.min(fIdx * 0.035, 0.2), ease: [0.22, 1, 0.36, 1] }}
+                      whileHover={{ y: -3 }}
+                      whileTap={{ scale: 0.985 }}
                       onClick={() => setCurrentFolderId(folder.id)}
-                      className="bg-white rounded-2xl border border-zinc-200/80 p-4 shadow-xs hover:shadow-md hover:border-blue-300 transition-all cursor-pointer group flex flex-col justify-between"
+                      className="bg-white rounded-2xl border border-zinc-200/80 p-4 shadow-xs hover:shadow-md hover:border-blue-300 transition-colors cursor-pointer group flex flex-col justify-between"
                     >
                       <div className="flex items-start justify-between">
                         <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center group-hover:scale-105 transition-transform">
@@ -3042,7 +3037,7 @@ export function DocumentosManager({
                           </span>
                         </div>
                       </div>
-                    </div>
+                    </motion.div>
                   );
                 })}
               </div>
@@ -3157,13 +3152,16 @@ export function DocumentosManager({
               </div>
             ) : (
               <div className="divide-y divide-zinc-100">
-                {displayedDocs.map((doc) => {
+                {displayedDocs.map((doc, dIdx) => {
                   const isSelected = selectedDocIds.includes(doc.id);
                   const parentFolder = folders.find((f) => isSameFolder(f.id, doc.pasta_id));
 
                   return (
-                    <div
+                    <motion.div
                       key={doc.id}
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.18, delay: Math.min(dIdx * 0.025, 0.2), ease: [0.22, 1, 0.36, 1] }}
                       onClick={() => handleEditDoc(doc)}
                       className={`px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-blue-50/40 transition-colors cursor-pointer ${
                         isSelected ? "bg-blue-50/60" : ""
@@ -3345,162 +3343,289 @@ export function DocumentosManager({
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
-                    </div>
+                    </motion.div>
                   );
                 })}
               </div>
             )}
           </div>
-        </>
+        </motion.div>
       )}
+      </AnimatePresence>
+
+      {/* ========================================================================= */}
+      {/* TELA GOOGLE DOCS: OVERLAY ANIMADO DE ENTRADA E SAÍDA DO DOCUMENTO         */}
+      {/* ========================================================================= */}
+      <AnimatePresence>
+        {viewMode === "google_docs_editor" && (() => {
+          const docToEdit = documents.find((d) => String(d.id) === String(editingDocId));
+          if (docToEdit) {
+            return (
+              <GoogleDocsDocumentEditor
+                key={`editor-${docToEdit.id}`}
+                initialDoc={docToEdit}
+                allFolders={folders}
+                onSave={handleSaveGoogleDocsDoc}
+                onCreateFolder={handleCreateFolderInline}
+                onBack={() => {
+                  if (typeof window !== "undefined" && window.opener && !window.opener.closed) {
+                    window.close();
+                  } else {
+                    if (typeof window !== "undefined") {
+                      window.history.pushState(null, "", "/documentos");
+                    }
+                    setEditingDocId(null);
+                    setViewMode("list");
+                    scrollToTop();
+                  }
+                }}
+                onDelete={(docId) => {
+                  setDeleteConfirmation({
+                    isOpen: true,
+                    type: "document",
+                    targetId: docId,
+                    title: docToEdit.titulo,
+                  });
+                }}
+              />
+            );
+          }
+
+          if (isLoading) {
+            return (
+              <motion.div
+                key="editor-loading"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                className="fixed inset-0 z-40 bg-[#eaedf1] flex flex-col items-center justify-center p-6 text-zinc-600 gap-3"
+              >
+                <Loader2 className="w-8 h-8 text-[#0b439c] animate-spin" />
+                <span className="text-sm font-bold">Carregando documento para edição...</span>
+              </motion.div>
+            );
+          }
+
+          return (
+            <motion.div
+              key="editor-not-found"
+              initial={{ opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.98 }}
+              transition={{ duration: 0.2 }}
+              className="fixed inset-0 z-40 bg-[#eaedf1] flex flex-col items-center justify-center p-6 text-zinc-600 gap-4"
+            >
+              <AlertTriangle className="w-10 h-10 text-amber-500" />
+              <h2 className="text-lg font-black text-zinc-800">Documento não encontrado</h2>
+              <p className="text-xs text-zinc-500">O documento não foi localizado ou ainda está sincronizando com o banco.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    window.history.pushState(null, "", "/documentos");
+                  }
+                  setEditingDocId(null);
+                  setViewMode("list");
+                }}
+                className="px-4 py-2 bg-[#0b439c] text-white rounded-xl text-xs font-bold hover:bg-blue-800 cursor-pointer transition-all active:scale-95"
+              >
+                Voltar para Documentos
+              </button>
+            </motion.div>
+          );
+        })()}
+      </AnimatePresence>
 
       {/* ========================================================================= */}
       {/* MODAL DE MOVER PARA PASTA                                                */}
       {/* ========================================================================= */}
-      {showMoveModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-zinc-200 w-full max-w-md shadow-2xl p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between border-b pb-3 border-zinc-200">
-              <h3 className="font-bold text-sm text-zinc-900 flex items-center gap-2">
-                <Move className="w-4 h-4 text-blue-600" />
-                <span>Mover {selectedDocIds.length} documento(s)</span>
-              </h3>
-              <button onClick={() => setShowMoveModal(false)} className="text-zinc-400 hover:text-zinc-600 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2 text-xs">
-              <label className="font-bold text-zinc-700">Selecione a pasta de destino:</label>
-              <select
-                value={targetMoveFolder || ""}
-                onChange={(e) => setTargetMoveFolder(e.target.value ? e.target.value : null)}
-                className="w-full px-3 py-2.5 rounded-xl border border-zinc-300 text-zinc-800 font-medium focus:outline-none focus:border-[#0b439c] bg-white cursor-pointer"
-              >
-                <option value="">Sem pasta (Deixar fora da pasta)</option>
-                {folders.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.nome}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-200">
-              <button
-                type="button"
-                onClick={() => setShowMoveModal(false)}
-                className="px-4 py-2 rounded-xl text-zinc-600 font-bold hover:bg-zinc-100 text-xs cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleMoveSelected}
-                className="px-5 py-2 rounded-xl bg-[#0b439c] text-white font-bold hover:bg-blue-800 text-xs shadow-xs cursor-pointer"
-              >
-                Confirmar e Mover
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* MODAL DE RENOMEAR DOCUMENTO                                              */}
-      {/* ========================================================================= */}
-      {renameModalDoc && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-zinc-200 w-full max-w-md shadow-2xl p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between border-b pb-3 border-zinc-200">
-              <h3 className="font-bold text-sm text-zinc-900 flex items-center gap-2">
-                <Edit3 className="w-4 h-4 text-[#0b439c]" />
-                <span>Renomear Documento</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setRenameModalDoc(null)}
-                className="text-zinc-400 hover:text-zinc-600 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleConfirmRenameDoc} className="space-y-4">
-              <div className="space-y-1.5 text-xs">
-                <label className="font-bold text-zinc-700">Novo nome do documento:</label>
-                <input
-                  type="text"
-                  value={renameNewTitle}
-                  onChange={(e) => setRenameNewTitle(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-zinc-300 text-zinc-900 font-bold focus:outline-none focus:border-[#0b439c] focus:ring-2 focus:ring-blue-500/20"
-                  placeholder="Digite o nome do documento..."
-                  autoFocus
-                />
-                <span className="text-[11px] text-zinc-400">
-                  Este nome será usado no título e no nome de arquivo (.pdf) ao baixar ou imprimir.
-                </span>
+      <AnimatePresence>
+        {showMoveModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="bg-white rounded-3xl border border-zinc-200 w-full max-w-md shadow-2xl p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b pb-3 border-zinc-200">
+                <h3 className="font-bold text-sm text-zinc-900 flex items-center gap-2">
+                  <Move className="w-4 h-4 text-blue-600" />
+                  <span>Mover {selectedDocIds.length} documento(s)</span>
+                </h3>
+                <button onClick={() => setShowMoveModal(false)} className="text-zinc-400 hover:text-zinc-600 cursor-pointer transition-colors">
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-200">
+              <div className="space-y-2 text-xs">
+                <label className="font-bold text-zinc-700">Selecione a pasta de destino:</label>
+                <select
+                  value={targetMoveFolder || ""}
+                  onChange={(e) => setTargetMoveFolder(e.target.value ? e.target.value : null)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-zinc-300 text-zinc-800 font-medium focus:outline-none focus:border-[#0b439c] bg-white cursor-pointer"
+                >
+                  <option value="">Sem pasta (Deixar fora da pasta)</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.nome}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-200">
                 <button
                   type="button"
-                  onClick={() => setRenameModalDoc(null)}
-                  className="px-4 py-2 rounded-xl text-zinc-600 font-bold hover:bg-zinc-100 text-xs cursor-pointer"
+                  onClick={() => setShowMoveModal(false)}
+                  className="px-4 py-2 rounded-xl text-zinc-600 font-bold hover:bg-zinc-100 text-xs cursor-pointer transition-colors active:scale-95"
                 >
                   Cancelar
                 </button>
                 <button
-                  type="submit"
-                  disabled={!renameNewTitle.trim() || isRenaming}
-                  className="px-5 py-2 rounded-xl bg-[#0b439c] text-white font-bold hover:bg-blue-800 text-xs shadow-xs cursor-pointer disabled:opacity-50"
+                  type="button"
+                  onClick={handleMoveSelected}
+                  className="px-5 py-2 rounded-xl bg-[#0b439c] text-white font-bold hover:bg-blue-800 text-xs shadow-xs cursor-pointer transition-all active:scale-95"
                 >
-                  {isRenaming ? "Salvando..." : "Salvar Nome"}
+                  Confirmar e Mover
                 </button>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ========================================================================= */}
+      {/* MODAL DE RENOMEAR DOCUMENTO                                              */}
+      {/* ========================================================================= */}
+      <AnimatePresence>
+        {renameModalDoc && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="bg-white rounded-3xl border border-zinc-200 w-full max-w-md shadow-2xl p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b pb-3 border-zinc-200">
+                <h3 className="font-bold text-sm text-zinc-900 flex items-center gap-2">
+                  <Edit3 className="w-4 h-4 text-[#0b439c]" />
+                  <span>Renomear Documento</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setRenameModalDoc(null)}
+                  className="text-zinc-400 hover:text-zinc-600 cursor-pointer transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleConfirmRenameDoc} className="space-y-4">
+                <div className="space-y-1.5 text-xs">
+                  <label className="font-bold text-zinc-700">Novo nome do documento:</label>
+                  <input
+                    type="text"
+                    value={renameNewTitle}
+                    onChange={(e) => setRenameNewTitle(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-zinc-300 text-zinc-900 font-bold focus:outline-none focus:border-[#0b439c] focus:ring-2 focus:ring-blue-500/20"
+                    placeholder="Digite o nome do documento..."
+                    autoFocus
+                  />
+                  <span className="text-[11px] text-zinc-400">
+                    Este nome será usado no título e no nome de arquivo (.pdf) ao baixar ou imprimir.
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-200">
+                  <button
+                    type="button"
+                    onClick={() => setRenameModalDoc(null)}
+                    className="px-4 py-2 rounded-xl text-zinc-600 font-bold hover:bg-zinc-100 text-xs cursor-pointer transition-colors active:scale-95"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!renameNewTitle.trim() || isRenaming}
+                    className="px-5 py-2 rounded-xl bg-[#0b439c] text-white font-bold hover:bg-blue-800 text-xs shadow-xs cursor-pointer disabled:opacity-50 transition-all active:scale-95"
+                  >
+                    {isRenaming ? "Salvando..." : "Salvar Nome"}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* ========================================================================= */}
       {/* MODAL DE CONFIRMAÇÃO DE EXCLUSÃO COM TEXTO ESPECÍFICO                     */}
       {/* ========================================================================= */}
-      {deleteConfirmation.isOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-zinc-200 w-full max-w-md shadow-2xl p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150">
-            <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
-              <AlertTriangle className="w-6 h-6" />
-            </div>
+      <AnimatePresence>
+        {deleteConfirmation.isOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="bg-white rounded-3xl border border-zinc-200 w-full max-w-md shadow-2xl p-6 space-y-4"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
 
-            <div className="text-center space-y-1.5">
-              <h3 className="font-bold text-base text-zinc-900">
-                Você tem certeza que deseja excluir?
-              </h3>
-              <p className="text-xs text-zinc-500">
-                {deleteConfirmation.title ? `"${deleteConfirmation.title}"` : "Esta ação é irreversível."}
-              </p>
-            </div>
+              <div className="text-center space-y-1.5">
+                <h3 className="font-bold text-base text-zinc-900">
+                  Você tem certeza que deseja excluir?
+                </h3>
+                <p className="text-xs text-zinc-500">
+                  {deleteConfirmation.title ? `"${deleteConfirmation.title}"` : "Esta ação é irreversível."}
+                </p>
+              </div>
 
-            <div className="flex items-center justify-center gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setDeleteConfirmation({ isOpen: false, type: "document" })}
-                className="px-5 py-2.5 rounded-xl border border-zinc-200 text-zinc-700 font-bold hover:bg-zinc-100 text-xs cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={confirmDelete}
-                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition-colors shadow-xs cursor-pointer"
-              >
-                Sim, desejo excluir
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              <div className="flex items-center justify-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmation({ isOpen: false, type: "document" })}
+                  className="px-5 py-2.5 rounded-xl border border-zinc-200 text-zinc-700 font-bold hover:bg-zinc-100 text-xs cursor-pointer transition-colors active:scale-95"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmDelete}
+                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition-all active:scale-95 shadow-xs cursor-pointer"
+                >
+                  Sim, desejo excluir
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 }

@@ -63,36 +63,103 @@ export function detectBrowser(userAgent: string): DeviceBrowser {
   return "Navegador Web";
 }
 
+export function normalizeIp(ip: string | null | undefined): string {
+  let clean = String(ip || "").trim().toLowerCase();
+  if (!clean) return "";
+  if (clean.includes(",")) {
+    clean = clean.split(",")[0].trim();
+  }
+  if (clean.startsWith("[") && clean.includes("]")) {
+    clean = clean.slice(1, clean.indexOf("]"));
+  }
+  if (clean.startsWith("::ffff:")) {
+    clean = clean.slice(7);
+  }
+  const ipv4Port = clean.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+  if (ipv4Port) {
+    clean = ipv4Port[1];
+  }
+  if (clean === "::1" || clean === "localhost") {
+    return "127.0.0.1";
+  }
+  return clean;
+}
+
 export function isLoopbackIp(ip: string | null | undefined): boolean {
-  const clean = (ip || "").trim().toLowerCase();
-  return !clean || clean === "127.0.0.1" || clean === "::1" || clean === "::ffff:127.0.0.1" || clean === "localhost";
+  const clean = normalizeIp(ip);
+  return !clean || clean === "127.0.0.1";
+}
+
+async function fetchPublicIpFallback(): Promise<string> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    try {
+      const res = await fetch("https://api.ipify.org?format=json", {
+        cache: "no-store",
+        signal: controller.signal
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const normalized = normalizeIp(data?.ip);
+        if (normalized) return normalized;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // ignore fallback failure
+  }
+  return "";
 }
 
 export async function fetchClientInfo(): Promise<ClientDeviceInfo> {
   const fallbackUa = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const isLocalHost =
+    typeof window !== "undefined" &&
+    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+
+  let resolvedIp = "";
+  let resolvedUa = fallbackUa;
+
   try {
     const res = await fetch("/api/auth/client-info", { cache: "no-store" });
     if (res.ok) {
       const data = await res.json();
-      const ip = String(data?.ip || "127.0.0.1").trim();
-      const userAgent = String(data?.userAgent || fallbackUa || "").trim();
-      return {
-        ip,
-        userAgent,
-        modelo_dispositivo: detectDeviceModel(userAgent),
-        navegador: detectBrowser(userAgent)
-      };
+      if (data?.userAgent) {
+        resolvedUa = String(data.userAgent).trim();
+      }
+      if (data?.ip) {
+        resolvedIp = normalizeIp(String(data.ip));
+      }
     }
   } catch {
     // fallback below
   }
 
+  if (!resolvedIp || (isLoopbackIp(resolvedIp) && !isLocalHost)) {
+    const publicIp = await fetchPublicIpFallback();
+    if (publicIp) {
+      resolvedIp = publicIp;
+    }
+  }
+
+  if (!resolvedIp) {
+    resolvedIp = "127.0.0.1";
+  }
+
   return {
-    ip: "127.0.0.1",
-    userAgent: fallbackUa,
-    modelo_dispositivo: detectDeviceModel(fallbackUa),
-    navegador: detectBrowser(fallbackUa)
+    ip: resolvedIp,
+    userAgent: resolvedUa,
+    modelo_dispositivo: detectDeviceModel(resolvedUa),
+    navegador: detectBrowser(resolvedUa)
   };
+}
+
+function getRecordTimestamp(record: DispositivoRecord): number {
+  const raw = record.ultimo_acesso || record.criado_em || "";
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 export function matchDeviceRecord(
@@ -101,20 +168,79 @@ export function matchDeviceRecord(
 ): DispositivoRecord | null {
   if (!Array.isArray(devices) || devices.length === 0) return null;
 
-  const exactMatch = devices.find(
-    (d) =>
-      String(d.ip_dispositivo || "").trim() === info.ip &&
-      String(d.modelo_dispositivo || "").trim() === info.modelo_dispositivo &&
-      String(d.navegador || "").trim() === info.navegador
-  );
-  if (exactMatch) return exactMatch;
+  const targetIp = normalizeIp(info.ip);
+  if (!targetIp) return null;
 
-  if (!isLoopbackIp(info.ip)) {
-    const ipMatch = devices.find((d) => String(d.ip_dispositivo || "").trim() === info.ip);
-    if (ipMatch) return ipMatch;
+  // Verificação baseada exclusivamente no IP do usuário (navegador não importa)
+  const ipMatches = devices
+    .filter((d) => normalizeIp(d.ip_dispositivo) === targetIp)
+    .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+
+  if (ipMatches.length === 0) return null;
+
+  const latestLiberado = ipMatches.find((d) => d.status === "liberado");
+  const latestBloqueado = ipMatches.find((d) => d.status === "bloqueado");
+
+  if (latestLiberado && latestBloqueado) {
+    return getRecordTimestamp(latestBloqueado) > getRecordTimestamp(latestLiberado)
+      ? latestBloqueado
+      : latestLiberado;
   }
 
-  return null;
+  if (latestLiberado) return latestLiberado;
+  if (latestBloqueado) return latestBloqueado;
+
+  return ipMatches[0];
+}
+
+export async function updateDevicesStatusByIp(params: {
+  matricula: string;
+  ip: string | null | undefined;
+  fallbackDeviceId: number;
+  status: "liberado" | "bloqueado";
+  ultimoAcesso?: string;
+  extraFields?: Record<string, any>;
+}): Promise<DispositivoRecord | null> {
+  if (!supabaseGeral) return null;
+
+  const mat = String(params.matricula || "").trim();
+  const targetIp = normalizeIp(params.ip);
+  const nowIso = params.ultimoAcesso || new Date().toISOString();
+  const updatePayload: Record<string, any> = {
+    status: params.status,
+    ultimo_acesso: nowIso,
+    ...(params.extraFields || {})
+  };
+
+  let matchingIds: number[] = [params.fallbackDeviceId];
+  if (mat && targetIp) {
+    const { data: userRows } = await supabaseGeral
+      .from("dispositivos")
+      .select("id, ip_dispositivo")
+      .eq("matricula_usuario", mat);
+
+    if (Array.isArray(userRows) && userRows.length > 0) {
+      const sameIpIds = userRows
+        .filter((r: any) => normalizeIp(r.ip_dispositivo) === targetIp)
+        .map((r: any) => Number(r.id))
+        .filter((id: number) => Number.isFinite(id));
+      if (sameIpIds.length > 0) {
+        matchingIds = Array.from(new Set([params.fallbackDeviceId, ...sameIpIds]));
+      }
+    }
+  }
+
+  const { data: updatedRows, error } = await supabaseGeral
+    .from("dispositivos")
+    .update(updatePayload)
+    .eq("matricula_usuario", mat)
+    .in("id", matchingIds)
+    .select("*");
+
+  if (error) throw error;
+
+  const rows = (updatedRows || []) as DispositivoRecord[];
+  return rows.find((r) => r.id === params.fallbackDeviceId) || rows[0] || null;
 }
 
 export async function verifyAccountPasswordInDb(params: {

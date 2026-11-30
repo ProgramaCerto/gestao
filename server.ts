@@ -5,8 +5,8 @@ import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 import nodemailer from "nodemailer";
 import { createClient } from "@supabase/supabase-js";
-import { buildTicketPdfDoc } from "./src/lib/generateTicketPdf";
-import { getAtendimentoClient } from "./src/lib/supabaseAtendimento";
+import { buildTicketPdfDoc } from "./src/lib/generateTicketPdf.js";
+import { getAtendimentoClient } from "./src/lib/supabaseAtendimento.js";
 
 dotenv.config();
 
@@ -135,22 +135,43 @@ function verifySignedCodeToken(token: string, expectedPurpose: string, email: st
   }
 }
 
+function normalizeServerIp(raw: string): string {
+  let clean = (raw || "").trim().toLowerCase();
+  if (!clean) return "";
+  if (clean.includes(",")) {
+    clean = clean.split(",")[0].trim();
+  }
+  if (clean.startsWith("[") && clean.includes("]")) {
+    clean = clean.slice(1, clean.indexOf("]"));
+  }
+  if (clean.startsWith("::ffff:")) {
+    clean = clean.slice(7);
+  }
+  const ipv4Port = clean.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+  if (ipv4Port) {
+    clean = ipv4Port[1];
+  }
+  return clean;
+}
+
 function extractClientIp(req: express.Request): string {
-  const xff = req.headers["x-forwarded-for"];
-  let rawIp = "";
-  if (Array.isArray(xff) && xff.length > 0) {
-    rawIp = String(xff[0]).split(",")[0].trim();
-  } else if (typeof xff === "string" && xff.trim()) {
-    rawIp = xff.split(",")[0].trim();
-  } else if (typeof req.headers["x-real-ip"] === "string" && req.headers["x-real-ip"].trim()) {
-    rawIp = req.headers["x-real-ip"].trim();
-  } else {
-    rawIp = String(req.ip || req.socket?.remoteAddress || "").trim();
+  const candidates = [
+    req.headers["x-vercel-forwarded-for"],
+    req.headers["cf-connecting-ip"],
+    req.headers["x-real-ip"],
+    req.headers["x-forwarded-for"],
+    req.ip,
+    req.socket?.remoteAddress
+  ];
+
+  for (const cand of candidates) {
+    const raw = Array.isArray(cand) ? cand[0] : cand;
+    if (typeof raw === "string" && raw.trim()) {
+      const normalized = normalizeServerIp(raw);
+      if (normalized) return normalized;
+    }
   }
-  if (rawIp.startsWith("::ffff:")) {
-    rawIp = rawIp.slice(7);
-  }
-  return rawIp || "127.0.0.1";
+  return "127.0.0.1";
 }
 
 // Lazy initialization of Gemini client to prevent crashing on boot if key is missing
@@ -203,12 +224,17 @@ app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 // Cache temporário em memória para exibição de PDFs de documentos com nome oficial
 const docPdfCache = new Map<string, { buffer: Buffer; filename: string; expires: number }>();
 
-setInterval(() => {
+function pruneExpiredDocPdfCache() {
   const now = Date.now();
   for (const [key, value] of docPdfCache.entries()) {
     if (value.expires < now) docPdfCache.delete(key);
   }
-}, 5 * 60 * 1000);
+}
+
+if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  const cleanupTimer = setInterval(pruneExpiredDocPdfCache, 5 * 60 * 1000);
+  cleanupTimer.unref?.();
+}
 
 app.post("/api/documentos/prepare-pdf", (req, res) => {
   try {
@@ -1898,11 +1924,12 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Vite Middleware integration for SPA development / production asset serving
+// Vite Middleware integration for SPA development / production asset serving (local / container only)
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const isHmrDisabled = process.env.DISABLE_HMR === "true";
-    const { createServer: createViteServer } = await import("vite");
+    const vitePkg = ["vi", "te"].join("");
+    const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -1913,7 +1940,8 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), "dist");
+    const distDirName = ["di", "st"].join("");
+    const distPath = path.resolve(process.cwd(), distDirName);
     app.use(express.static(distPath));
     app.get("*", (req, res) => {
       res.sendFile(path.join(distPath, "index.html"));

@@ -85,7 +85,9 @@ import { AssinaturasManager } from "./components/AssinaturasManager";
 import {
   DispositivoRecord,
   fetchClientInfo,
-  matchDeviceRecord
+  matchDeviceRecord,
+  normalizeIp,
+  updateDevicesStatusByIp
 } from "./lib/deviceDetection";
 import { TERMS_PLAIN_TEXT_FOR_CLIPBOARD } from "./data/termsOfUse";
 import {
@@ -2225,17 +2227,18 @@ export default function App() {
       }
 
       const devicesList = (rows || []) as DispositivoRecord[];
-      const matched = matchDeviceRecord(devicesList, clientInfo);
+      const normalizedClientIp = normalizeIp(clientInfo.ip) || clientInfo.ip;
+      const matched = matchDeviceRecord(devicesList, { ...clientInfo, ip: normalizedClientIp });
       const nowIso = new Date().toISOString();
 
-      // 1. Dispositivo novo -> registra como pendente (primeiro recebe e_principal = true)
+      // 1. IP novo -> registra como pendente (primeiro recebe e_principal = true)
       if (!matched) {
         const isFirst = devicesList.length === 0;
         const { data: inserted, error: insErr } = await supabaseGeral
           .from("dispositivos")
           .insert({
             matricula_usuario: mat,
-            ip_dispositivo: clientInfo.ip,
+            ip_dispositivo: normalizedClientIp,
             modelo_dispositivo: clientInfo.modelo_dispositivo,
             navegador: clientInfo.navegador,
             e_principal: isFirst,
@@ -2271,7 +2274,7 @@ export default function App() {
         return { blocked: false, device: newDev };
       }
 
-      // 2. Dispositivo bloqueado -> limpa sessão local e trava tela
+      // 2. IP bloqueado -> limpa sessão local e trava tela
       if (matched.status === "bloqueado") {
         if (params.mode !== "signup") {
           await supabase?.auth.signOut().catch(() => {});
@@ -2294,11 +2297,12 @@ export default function App() {
         return { blocked: true, device: matched };
       }
 
-      // 3. Dispositivo pendente -> atualiza ultimo_acesso e exibe modal de verificação novamente
+      // 3. IP pendente -> atualiza ultimo_acesso e exibe modal de verificação novamente
       if (matched.status === "pendente") {
         await supabaseGeral
           .from("dispositivos")
           .update({
+            ip_dispositivo: normalizedClientIp,
             ultimo_acesso: nowIso,
             modelo_dispositivo: clientInfo.modelo_dispositivo,
             navegador: clientInfo.navegador
@@ -2308,6 +2312,7 @@ export default function App() {
 
         const updatedPending = {
           ...matched,
+          ip_dispositivo: normalizedClientIp,
           ultimo_acesso: nowIso,
           modelo_dispositivo: clientInfo.modelo_dispositivo,
           navegador: clientInfo.navegador
@@ -2331,10 +2336,22 @@ export default function App() {
         return { blocked: false, device: updatedPending };
       }
 
-      // 4. Dispositivo liberado -> apenas atualiza ultimo_acesso, modelo_dispositivo e navegador
+      // 4. IP já liberado -> sincroniza quaisquer duplicatas antigas do mesmo IP e atualiza acesso silenciosamente
+      const sameIpPendingIds = devicesList
+        .filter((d) => d.id !== matched.id && normalizeIp(d.ip_dispositivo) === normalizedClientIp && d.status === "pendente")
+        .map((d) => d.id);
+      if (sameIpPendingIds.length > 0) {
+        await supabaseGeral
+          .from("dispositivos")
+          .update({ status: "liberado", ultimo_acesso: nowIso })
+          .eq("matricula_usuario", mat)
+          .in("id", sameIpPendingIds);
+      }
+
       await supabaseGeral
         .from("dispositivos")
         .update({
+          ip_dispositivo: normalizedClientIp,
           ultimo_acesso: nowIso,
           modelo_dispositivo: clientInfo.modelo_dispositivo,
           navegador: clientInfo.navegador
@@ -2344,6 +2361,7 @@ export default function App() {
 
       const updatedReleased = {
         ...matched,
+        ip_dispositivo: normalizedClientIp,
         ultimo_acesso: nowIso,
         modelo_dispositivo: clientInfo.modelo_dispositivo,
         navegador: clientInfo.navegador
@@ -5842,6 +5860,7 @@ export default function App() {
     </AnimatePresence>
   );
 
+  const rootScreen: { key: string; node: React.ReactNode } | null = (() => {
   // Se o usuário solicitou visualização em PDF (/atendimento/[protocolo]/pdf), exibe o leitor de PDF para qualquer usuário sem exigir sessão
   if (viewingTicketPdfProtocol) {
     const ticketMatch = (blockedAccountInfo && blockedUserTicket) ? blockedUserTicket : tickets.find(t => 
@@ -5850,36 +5869,41 @@ export default function App() {
       t.id.toLowerCase().replace("atend-", "") === viewingTicketPdfProtocol.toLowerCase().replace("atend-", "")
     ) || selectedTicketForDetail;
 
-    return (
-      <TicketPdfView
-        protocolo={viewingTicketPdfProtocol}
-        initialTicket={ticketMatch}
-        onBack={() => {
-          setViewingTicketPdfProtocol(null);
-          if (blockedAccountInfo) {
-            setBlockedViewMode("atendimento");
-          } else {
-            setActiveTab("atendimento");
-            if (selectedTicketForDetail || viewingTicketDetailProtocol) {
-              const proto = (selectedTicketForDetail?.id || viewingTicketDetailProtocol || "").replace(/^#/, "");
-              if (typeof window !== "undefined") {
-                window.history.pushState({}, "", `/atendimento-${proto}`);
-              }
+    return {
+      key: `ticket-pdf-${viewingTicketPdfProtocol}`,
+      node: (
+        <TicketPdfView
+          protocolo={viewingTicketPdfProtocol}
+          initialTicket={ticketMatch}
+          onBack={() => {
+            setViewingTicketPdfProtocol(null);
+            if (blockedAccountInfo) {
+              setBlockedViewMode("atendimento");
             } else {
-              if (typeof window !== "undefined") {
-                window.history.pushState({}, "", "/atendimento");
+              setActiveTab("atendimento");
+              if (selectedTicketForDetail || viewingTicketDetailProtocol) {
+                const proto = (selectedTicketForDetail?.id || viewingTicketDetailProtocol || "").replace(/^#/, "");
+                if (typeof window !== "undefined") {
+                  window.history.pushState({}, "", `/atendimento-${proto}`);
+                }
+              } else {
+                if (typeof window !== "undefined") {
+                  window.history.pushState({}, "", "/atendimento");
+                }
               }
             }
-          }
-          scrollToTop();
-        }}
-      />
-    );
+            scrollToTop();
+          }}
+        />
+      ),
+    };
   }
 
   if (authInitializing) {
-    return (
-      <div className="min-h-screen bg-[#fafafa] flex flex-col items-center justify-center p-4 sm:p-6 font-sans relative overflow-hidden select-none">
+    return {
+      key: "auth-initializing",
+      node: (
+        <div className="min-h-screen bg-[#fafafa] flex flex-col items-center justify-center p-4 sm:p-6 font-sans relative overflow-hidden select-none">
         {/* Iluminação suave de fundo */}
         <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
           <div className="w-[420px] h-[420px] bg-blue-100/50 rounded-full blur-3xl opacity-60 animate-pulse" />
@@ -5929,12 +5953,15 @@ export default function App() {
           </div>
         </div>
       </div>
-    );
+      ),
+    };
   }
 
   if (blockedDeviceLock) {
-    return (
-      <div className="min-h-screen bg-[#fafafa] flex flex-col items-center justify-center p-4 sm:p-6 font-sans">
+    return {
+      key: `device-lock-${blockedDeviceLock.step}`,
+      node: (
+        <div className="min-h-screen bg-[#fafafa] flex flex-col items-center justify-center p-4 sm:p-6 font-sans">
         <div className="w-full max-w-md bg-white border border-red-200 rounded-3xl p-7 sm:p-8 shadow-xl space-y-6 text-center">
           <div className="w-16 h-16 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center text-red-600 mx-auto">
             <ShieldAlert className="w-8 h-8" />
@@ -6006,11 +6033,13 @@ export default function App() {
                   }
 
                   const nowIso = new Date().toISOString();
-                  await supabaseGeral
-                    .from("dispositivos")
-                    .update({ status: "liberado", ultimo_acesso: nowIso })
-                    .eq("id", blockedDeviceLock.device.id)
-                    .eq("matricula_usuario", blockedDeviceLock.matricula);
+                  await updateDevicesStatusByIp({
+                    matricula: blockedDeviceLock.matricula,
+                    ip: blockedDeviceLock.device.ip_dispositivo,
+                    fallbackDeviceId: blockedDeviceLock.device.id,
+                    status: "liberado",
+                    ultimoAcesso: nowIso
+                  });
 
                   const unlockedEmail = blockedDeviceLock.email;
                   setBlockedDeviceLock(null);
@@ -6080,15 +6109,18 @@ export default function App() {
           </button>
         </div>
       </div>
-    );
+      ),
+    };
   }
 
   if (blockedAccountInfo) {
     // 1. TELA INTEIRA: Central de Atendimento exclusiva para Bloqueio de Conta
     if (blockedViewMode === "atendimento") {
       const blockedInitials = getTwoNameInitials(blockedAccountInfo.name || "Usuário");
-      return (
-        <div className="min-h-screen bg-[#fafafa] text-zinc-900 font-sans flex flex-col selection:bg-blue-100">
+      return {
+        key: "blocked-atendimento",
+        node: (
+          <div className="min-h-screen bg-[#fafafa] text-zinc-900 font-sans flex flex-col selection:bg-blue-100">
           {/* Header Superior: APENAS Logo Gestão Cursos Programa Certo à esquerda e Logo da Conta (Iniciais) à direita */}
           <header className="w-full bg-white border-b border-zinc-200 sticky top-0 z-30 px-4 sm:px-8 py-3.5 flex items-center justify-between shadow-2xs">
             {/* Logo e Marca Gestão Cursos Programa Certo */}
@@ -6400,14 +6432,17 @@ export default function App() {
             )}
           </main>
         </div>
-      );
+        ),
+      };
     }
 
     // 2. TELA INTEIRA: Visualização Detalhada do Atendimento de Bloqueio de Conta (somente leitura, não editável)
     if (blockedViewMode === "detalhes" && blockedUserTicket) {
       const blockedInitials = getTwoNameInitials(blockedAccountInfo.name || blockedUserTicket?.nome || "Usuário");
-      return (
-        <div className="min-h-screen bg-[#fafafa] text-zinc-900 font-sans flex flex-col selection:bg-blue-100">
+      return {
+        key: "blocked-detalhes",
+        node: (
+          <div className="min-h-screen bg-[#fafafa] text-zinc-900 font-sans flex flex-col selection:bg-blue-100">
           {/* Header Superior: APENAS Logo Gestão Cursos Programa Certo à esquerda e Logo da Conta (Iniciais) à direita */}
           <header className="w-full bg-white border-b border-zinc-200 sticky top-0 z-30 px-4 sm:px-8 py-3.5 flex items-center justify-between shadow-2xs">
             {/* Logo e Marca Gestão Cursos Programa Certo */}
@@ -6458,12 +6493,15 @@ export default function App() {
             />
           </main>
         </div>
-      );
+        ),
+      };
     }
 
     // 3. TELA INICIAL DO AVISO DE CONTA BLOQUEADA
-    return (
-      <div className="min-h-screen bg-[#fafafa] text-zinc-900 font-sans flex flex-col items-center justify-center p-4 selection:bg-red-100">
+    return {
+      key: "blocked-motivo",
+      node: (
+        <div className="min-h-screen bg-[#fafafa] text-zinc-900 font-sans flex flex-col items-center justify-center p-4 selection:bg-red-100">
         <div className="w-full max-w-lg bg-white rounded-3xl p-6 sm:p-8 border border-red-200/80 shadow-2xl shadow-red-950/10 space-y-6 text-center animate-in fade-in duration-300">
           {/* Logo e Marca Gestão Cursos Programa Certo */}
           <div className="flex items-center justify-center gap-3">
@@ -6650,20 +6688,28 @@ export default function App() {
           </button>
         </div>
       </div>
-    );
+      ),
+    };
   }
 
   if (!user) {
-    return (
-      <div className="min-h-screen bg-[#fafafa] text-zinc-950 font-sans flex flex-col selection:bg-blue-100">
-        <div className="flex-1 grid lg:grid-cols-12 min-h-screen">
-          {/* Left Column: Branding & Value Proposition */}
-          <div className="hidden lg:flex lg:col-span-5 bg-gradient-to-br from-indigo-950 via-[#0b439c] to-blue-900 text-white p-12 flex-col justify-between relative overflow-hidden">
-            {/* Subtle Grid overlay */}
-            <div className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff08_1px,transparent_1px),linear-gradient(to_bottom,#ffffff08_1px,transparent_1px)] bg-[size:24px_24px]" />
-            <div className="absolute top-1/4 right-0 w-80 h-80 bg-blue-500/10 rounded-full filter blur-3xl" />
-            
-            <div className="relative z-10 space-y-12">
+    return {
+      key: "auth-login",
+      node: (
+        <div className="min-h-screen bg-[#fafafa] text-zinc-950 font-sans flex flex-col selection:bg-blue-100">
+          <div className="flex-1 grid lg:grid-cols-12 min-h-screen">
+            {/* Left Column: Branding & Value Proposition */}
+            <div className="hidden lg:flex lg:col-span-5 bg-gradient-to-br from-indigo-950 via-[#0b439c] to-blue-900 text-white p-12 flex-col justify-between relative overflow-hidden">
+              {/* Subtle Grid overlay */}
+              <div className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff08_1px,transparent_1px),linear-gradient(to_bottom,#ffffff08_1px,transparent_1px)] bg-[size:24px_24px]" />
+              <div className="absolute top-1/4 right-0 w-80 h-80 bg-blue-500/10 rounded-full filter blur-3xl animate-pulse" />
+              
+              <motion.div
+                initial={{ opacity: 0, x: -14 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+                className="relative z-10 space-y-12"
+              >
               {/* Brand Logo */}
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 flex items-center justify-center shrink-0">
@@ -6730,7 +6776,7 @@ export default function App() {
                   </div>
                 </div>
               </div>
-            </div>
+            </motion.div>
 
             <div className="relative z-10 text-xs text-blue-200/60 flex flex-col gap-1">
               <p className="font-semibold text-blue-200/80">Gestão Cursos Programa Certo © 2026</p>
@@ -6740,7 +6786,12 @@ export default function App() {
 
           {/* Right Column: Interactive Login/SignUp Card */}
           <div className="lg:col-span-7 flex items-center justify-center p-6 sm:p-12 md:p-16 bg-white relative">
-            <div className="w-full max-w-md space-y-8">
+            <motion.div
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+              className="w-full max-w-md space-y-8"
+            >
               {/* Header on mobile */}
               <div className="lg:hidden flex items-center gap-2.5 justify-center mb-6">
                 <div className="w-10 h-10 flex items-center justify-center shrink-0">
@@ -6784,34 +6835,66 @@ export default function App() {
               )}
 
               {/* Auth error banner */}
-              {authMode !== "forgot" && authError && (
-                <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs shadow-xs space-y-3">
-                  <div className="flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                    <span className="leading-relaxed font-semibold">{authError}</span>
-                  </div>
-                </div>
-              )}
+              <AnimatePresence>
+                {authMode !== "forgot" && authError && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                    transition={{ duration: 0.18 }}
+                    className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs shadow-xs space-y-3"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                      <span className="leading-relaxed font-semibold">{authError}</span>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
               {/* --- FLUXO DE REDEFINIÇÃO DE SENHA (DIRETO NO CARTÃO) --- */}
+              <AnimatePresence mode="wait">
               {authMode === "forgot" ? (
-                <div className="space-y-5">
+                <motion.div
+                  key={`auth-forgot-${forgotStep}`}
+                  initial={{ opacity: 0, x: 12 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -12 }}
+                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  className="space-y-5"
+                >
                   {/* Banners de erro ou sucesso */}
-                  {forgotError && (
-                    <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex flex-col gap-2.5 shadow-xs">
-                      <div className="flex items-start gap-2.5">
-                        <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                        <span className="leading-relaxed font-semibold">{forgotError}</span>
-                      </div>
-                    </div>
-                  )}
+                  <AnimatePresence>
+                    {forgotError && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -6 }}
+                        transition={{ duration: 0.16 }}
+                        className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex flex-col gap-2.5 shadow-xs"
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                          <span className="leading-relaxed font-semibold">{forgotError}</span>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
-                  {forgotSuccess && (
-                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start gap-2.5 shadow-xs">
-                      <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                      <span className="leading-relaxed font-semibold">{forgotSuccess}</span>
-                    </div>
-                  )}
+                  <AnimatePresence>
+                    {forgotSuccess && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -6 }}
+                        transition={{ duration: 0.16 }}
+                        className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start gap-2.5 shadow-xs"
+                      >
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                        <span className="leading-relaxed font-semibold">{forgotSuccess}</span>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
                   {/* ETAPA 1: Inserir e-mail */}
                   {forgotStep === 1 && (
@@ -7046,10 +7129,18 @@ export default function App() {
                       </div>
                     </form>
                   )}
-                </div>
+                </motion.div>
               ) : (
                 /* --- FORMULÁRIO EXCLUSIVO DE LOGIN ADMINISTRATIVO --- */
-                <form onSubmit={handleAuthSubmit} className="space-y-4">
+                <motion.form
+                  key="auth-login-form"
+                  initial={{ opacity: 0, x: -12 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 12 }}
+                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  onSubmit={handleAuthSubmit}
+                  className="space-y-4"
+                >
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-zinc-700 uppercase tracking-wider block">
                       Endereço de E-mail
@@ -7128,7 +7219,7 @@ export default function App() {
                   <button
                     type="submit"
                     disabled={authLoading}
-                    className="w-full py-3 px-4 bg-[#0b439c] hover:bg-blue-800 disabled:bg-zinc-200 disabled:text-zinc-400 disabled:cursor-not-allowed text-white font-extrabold text-sm rounded-xl transition-all shadow-md shadow-blue-900/10 flex items-center justify-center gap-2 cursor-pointer mt-3"
+                    className="w-full py-3 px-4 bg-[#0b439c] hover:bg-blue-800 disabled:bg-zinc-200 disabled:text-zinc-400 disabled:cursor-not-allowed text-white font-extrabold text-sm rounded-xl transition-all active:scale-[0.985] shadow-md shadow-blue-900/10 flex items-center justify-center gap-2 cursor-pointer mt-3"
                   >
                     {authLoading ? (
                       <div className="w-5 h-5 border-2 border-zinc-300 border-t-white rounded-full animate-spin" />
@@ -7136,8 +7227,9 @@ export default function App() {
                       "Entrar"
                     )}
                   </button>
-                </form>
+                </motion.form>
               )}
+              </AnimatePresence>
 
               {/* Informação institucional de segurança */}
               <div className="pt-2 text-center">
@@ -7148,17 +7240,42 @@ export default function App() {
                   A criação e a permissão de contas são gerenciadas exclusivamente pela administração do sistema.
                 </p>
               </div>
-            </div>
+            </motion.div>
           </div>
         </div>
 
         {/* Modal: Termos de Uso no Fluxo de Cadastro e Boas-Vindas */}
         {renderTermsModal()}
       </div>
-    );
+      ),
+    };
   }
 
+  return null;
+  })();
+
   return (
+    <AnimatePresence mode="wait">
+      {rootScreen ? (
+        <motion.div
+          key={rootScreen.key}
+          initial={{ opacity: 0, y: 10, scale: 0.992 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -8, scale: 0.992 }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          className="min-h-screen w-full"
+        >
+          {rootScreen.node}
+        </motion.div>
+      ) : (
+        <motion.div
+          key="authenticated-app"
+          initial={{ opacity: 0, scale: 0.992 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.992 }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          className="h-screen w-full overflow-hidden"
+        >
     <div className="h-screen overflow-hidden bg-[#fafafa] text-zinc-950 font-sans flex flex-col selection:bg-blue-100">
       {/* Camada Base da Página (Inativa e travada quando qualquer camada superior/modal/menu lateral está aberta) */}
       <div
@@ -7220,10 +7337,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("dashboard")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
                   activeTab === "dashboard"
                     ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
-                    : "text-zinc-700 hover:bg-zinc-100"
+                    : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <Compass className="w-5 h-5 shrink-0" />
@@ -7233,10 +7350,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("cursos_gestao")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
                   activeTab === "cursos_gestao" || activeTab === "lesson-view"
                     ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
-                    : "text-zinc-700 hover:bg-zinc-100"
+                    : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <BookOpen className="w-5 h-5 shrink-0" />
@@ -7246,10 +7363,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("projects")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
                   activeTab === "projects"
                     ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
-                    : "text-zinc-700 hover:bg-zinc-100"
+                    : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <FolderGit2 className="w-5 h-5 shrink-0" />
@@ -7259,10 +7376,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("usuarios")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
                   activeTab === "usuarios"
                     ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
-                    : "text-zinc-700 hover:bg-zinc-100"
+                    : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <Users className="w-5 h-5 shrink-0" />
@@ -7273,10 +7390,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("atendimento")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
                   activeTab === "atendimento"
                     ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
-                    : "text-zinc-700 hover:bg-zinc-100"
+                    : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <LifeBuoy className="w-5 h-5 shrink-0" />
@@ -7286,10 +7403,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("documentos")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
                   activeTab === "documentos"
                     ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
-                    : "text-zinc-700 hover:bg-zinc-100"
+                    : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <FileText className="w-5 h-5 shrink-0" />
@@ -7299,10 +7416,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("ocorrencias")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
                   activeTab === "ocorrencias"
                     ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
-                    : "text-zinc-700 hover:bg-zinc-100"
+                    : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <ShieldAlert className="w-5 h-5 shrink-0" />
@@ -7315,10 +7432,10 @@ export default function App() {
                   setTargetMatriculaForNotif("");
                   navigateToTab("notificacoes");
                 }}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
                   activeTab === "notificacoes"
                     ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
-                    : "text-zinc-700 hover:bg-zinc-100"
+                    : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <Bell className="w-5 h-5 shrink-0" />
@@ -7328,10 +7445,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("dispositivos")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
                   activeTab === "dispositivos"
                     ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
-                    : "text-zinc-700 hover:bg-zinc-100"
+                    : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <Laptop className="w-5 h-5 shrink-0" />
@@ -7341,10 +7458,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("assinaturas")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all text-left cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-bold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
                   activeTab === "assinaturas"
                     ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10"
-                    : "text-zinc-700 hover:bg-zinc-100"
+                    : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <CreditCard className="w-5 h-5 shrink-0" />
@@ -7358,8 +7475,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("perfil")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-sm transition-all text-left cursor-pointer ${
-                  activeTab === "perfil" ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10" : "text-zinc-700 hover:bg-zinc-100"
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
+                  activeTab === "perfil" ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10" : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <User className={`w-5 h-5 shrink-0 ${activeTab === "perfil" ? "text-white" : "text-zinc-500"}`} />
@@ -7369,8 +7486,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab("termos")}
-                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-sm transition-all text-left cursor-pointer ${
-                  activeTab === "termos" ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10" : "text-zinc-700 hover:bg-zinc-100"
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer ${
+                  activeTab === "termos" ? "bg-[#0b439c] text-white shadow-md shadow-blue-900/10" : "text-zinc-700 hover:bg-zinc-100 hover:translate-x-0.5"
                 }`}
               >
                 <FileText className={`w-5 h-5 shrink-0 ${activeTab === "termos" ? "text-white" : "text-zinc-500"}`} />
@@ -7382,7 +7499,7 @@ export default function App() {
                 onClick={async () => {
                   await handleLogout();
                 }}
-                className="w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-sm transition-all text-left cursor-pointer text-zinc-700 hover:bg-zinc-100 hover:text-red-600"
+                className="w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-sm transition-all duration-200 active:scale-[0.985] text-left cursor-pointer text-zinc-700 hover:bg-red-50 hover:text-red-600 hover:translate-x-0.5"
               >
                 <LogOut className="w-5 h-5 shrink-0 text-zinc-500" />
                 <span>Sair da Conta</span>
@@ -7438,13 +7555,27 @@ export default function App() {
 
           {/* Main Content Body */}
           <main className={`flex-1 ${activeTab === "documentos" && (routeEditingDocId || isEditingDocument) ? "p-0" : "p-6 sm:p-8"}`}>
+          <AnimatePresence mode="wait">
+          <motion.div
+            key={activeTab}
+            initial={activeTab === "documentos" && (routeEditingDocId || isEditingDocument) ? { opacity: 0 } : { opacity: 0, y: 10 }}
+            animate={activeTab === "documentos" && (routeEditingDocId || isEditingDocument) ? { opacity: 1 } : { opacity: 1, y: 0 }}
+            exit={activeTab === "documentos" && (routeEditingDocId || isEditingDocument) ? { opacity: 0 } : { opacity: 0, y: -8 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          >
         
         {/* ==================== TAB 1: DASHBOARD ADMINISTRATIVO ==================== */}
         {activeTab === "dashboard" && (
           <div className="space-y-8">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {/* Card 1: Perfis Registrados */}
-              <div className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-sm flex items-center gap-4">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, delay: 0.02 }}
+                whileHover={{ y: -2 }}
+                className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow flex items-center gap-4"
+              >
                 <div className="p-3 bg-blue-50 text-[#0b439c] rounded-xl shrink-0">
                   <Users className="w-6 h-6" />
                 </div>
@@ -7452,10 +7583,16 @@ export default function App() {
                   <span className="block text-xs text-zinc-500 font-bold uppercase tracking-wider truncate">Perfis Registrados</span>
                   <strong className="text-2xl font-display font-black text-zinc-900">{allUsers.length}</strong>
                 </div>
-              </div>
+              </motion.div>
 
               {/* Card 2: Total de Atendimentos */}
-              <div className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-sm flex items-center gap-4">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, delay: 0.06 }}
+                whileHover={{ y: -2 }}
+                className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow flex items-center gap-4"
+              >
                 <div className="p-3 bg-purple-50 text-purple-700 rounded-xl shrink-0">
                   <LifeBuoy className="w-6 h-6" />
                 </div>
@@ -7463,10 +7600,16 @@ export default function App() {
                   <span className="block text-xs text-zinc-500 font-bold uppercase tracking-wider truncate">Total de Atendimentos</span>
                   <strong className="text-2xl font-display font-black text-zinc-900">{tickets.length}</strong>
                 </div>
-              </div>
+              </motion.div>
 
               {/* Card 3: Aguardando Resposta */}
-              <div className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-sm flex items-center gap-4">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, delay: 0.1 }}
+                whileHover={{ y: -2 }}
+                className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow flex items-center gap-4"
+              >
                 <div className="p-3 bg-amber-50 text-amber-700 rounded-xl shrink-0">
                   <Clock className="w-6 h-6" />
                 </div>
@@ -7483,10 +7626,16 @@ export default function App() {
                     )}
                   </div>
                 </div>
-              </div>
+              </motion.div>
 
               {/* Card 4: Chamados Concluídos */}
-              <div className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-sm flex items-center gap-4">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, delay: 0.14 }}
+                whileHover={{ y: -2 }}
+                className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow flex items-center gap-4"
+              >
                 <div className="p-3 bg-emerald-50 text-emerald-700 rounded-xl shrink-0">
                   <CheckCircle2 className="w-6 h-6" />
                 </div>
@@ -7496,7 +7645,7 @@ export default function App() {
                     {tickets.filter(t => t.status === "Concluído").length}
                   </strong>
                 </div>
-              </div>
+              </motion.div>
             </div>
 
             {/* Quick Access Control Board */}
@@ -7514,7 +7663,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => navigateToTab("documentos")}
-                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] text-left space-y-1.5 group cursor-pointer"
                 >
                   <FileText className="w-5 h-5 text-[#0b439c] group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Faça seus documentos aqui</h4>
@@ -7524,7 +7673,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => navigateToTab("cursos_gestao")}
-                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] text-left space-y-1.5 group cursor-pointer"
                 >
                   <BookOpen className="w-5 h-5 text-[#0b439c] group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Gestão de Estudos</h4>
@@ -7537,7 +7686,7 @@ export default function App() {
                     setAutoOpenEditorInProjects(true);
                     navigateToTab("projects");
                   }}
-                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] text-left space-y-1.5 group cursor-pointer"
                 >
                   <Code className="w-5 h-5 text-[#0b439c] group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Editor de Código</h4>
@@ -7550,7 +7699,7 @@ export default function App() {
                     setAutoOpenEditorInProjects(false);
                     navigateToTab("projects");
                   }}
-                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] text-left space-y-1.5 group cursor-pointer"
                 >
                   <FolderGit2 className="w-5 h-5 text-[#0b439c] group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Projetos Práticos</h4>
@@ -7560,7 +7709,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => navigateToTab("usuarios")}
-                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] text-left space-y-1.5 group cursor-pointer"
                 >
                   <Users className="w-5 h-5 text-[#0b439c] group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Controle de Usuários</h4>
@@ -7570,7 +7719,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => navigateToTab("atendimento")}
-                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] text-left space-y-1.5 group cursor-pointer"
                 >
                   <LifeBuoy className="w-5 h-5 text-[#0b439c] group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Central de Atendimento</h4>
@@ -7580,7 +7729,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => navigateToTab("ocorrencias")}
-                  className="p-5 bg-zinc-50 hover:bg-red-50/50 border border-zinc-200 hover:border-red-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                  className="p-5 bg-zinc-50 hover:bg-red-50/50 border border-zinc-200 hover:border-red-300 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] text-left space-y-1.5 group cursor-pointer"
                 >
                   <ShieldAlert className="w-5 h-5 text-red-600 group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Ocorrências</h4>
@@ -7593,7 +7742,7 @@ export default function App() {
                     setTargetMatriculaForNotif("");
                     navigateToTab("notificacoes");
                   }}
-                  className="p-5 bg-zinc-50 hover:bg-amber-50/50 border border-zinc-200 hover:border-amber-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                  className="p-5 bg-zinc-50 hover:bg-amber-50/50 border border-zinc-200 hover:border-amber-300 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] text-left space-y-1.5 group cursor-pointer"
                 >
                   <Bell className="w-5 h-5 text-amber-600 group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Notificações</h4>
@@ -7603,7 +7752,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => navigateToTab("dispositivos")}
-                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                  className="p-5 bg-zinc-50 hover:bg-blue-50/50 border border-zinc-200 hover:border-blue-300 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] text-left space-y-1.5 group cursor-pointer"
                 >
                   <Laptop className="w-5 h-5 text-[#0b439c] group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Dispositivos</h4>
@@ -7613,7 +7762,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => navigateToTab("assinaturas")}
-                  className="p-5 bg-zinc-50 hover:bg-emerald-50/50 border border-zinc-200 hover:border-emerald-300 rounded-2xl transition-all text-left space-y-1.5 group cursor-pointer"
+                  className="p-5 bg-zinc-50 hover:bg-emerald-50/50 border border-zinc-200 hover:border-emerald-300 rounded-2xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] text-left space-y-1.5 group cursor-pointer"
                 >
                   <CreditCard className="w-5 h-5 text-emerald-600 group-hover:scale-110 transition-transform" />
                   <h4 className="font-bold text-sm text-zinc-900">Assinaturas</h4>
@@ -12686,6 +12835,8 @@ export default function App() {
           <AssinaturasManager allUsers={allUsers} />
         )}
 
+          </motion.div>
+          </AnimatePresence>
       </main>
 
           {/* Rodapé no final da página (aparece somente ao rolar até o fim da página) */}
@@ -15082,15 +15233,24 @@ export default function App() {
 
 
       {/* ==================== MODAL DE VERIFICAÇÃO DE DISPOSITIVO PENDENTE ==================== */}
-      {pendingDeviceModal?.open && (
-        <div
-          className="fixed inset-0 z-[230] flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs overflow-y-auto overscroll-contain"
-          onClick={() => {
-            if (!pendingDeviceModal.verifying) setPendingDeviceModal(null);
-          }}
-        >
-          <form
-            onSubmit={async (e) => {
+      <AnimatePresence>
+        {pendingDeviceModal?.open && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="fixed inset-0 z-[230] flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs overflow-y-auto overscroll-contain"
+            onClick={() => {
+              if (!pendingDeviceModal.verifying) setPendingDeviceModal(null);
+            }}
+          >
+            <motion.form
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              onSubmit={async (e) => {
               e.preventDefault();
               if (!supabaseGeral || !pendingDeviceModal) return;
               const cleanCode = pendingDeviceModal.code.trim();
@@ -15120,17 +15280,21 @@ export default function App() {
                 }
 
                 const nowIso = new Date().toISOString();
-                await supabaseGeral
-                  .from("dispositivos")
-                  .update({ status: "liberado", ultimo_acesso: nowIso })
-                  .eq("id", pendingDeviceModal.device.id)
-                  .eq("matricula_usuario", pendingDeviceModal.matricula);
-
-                setCurrentDeviceRecord({
-                  ...pendingDeviceModal.device,
+                const updatedDevice = await updateDevicesStatusByIp({
+                  matricula: pendingDeviceModal.matricula,
+                  ip: pendingDeviceModal.device.ip_dispositivo,
+                  fallbackDeviceId: pendingDeviceModal.device.id,
                   status: "liberado",
-                  ultimo_acesso: nowIso
+                  ultimoAcesso: nowIso
                 });
+
+                setCurrentDeviceRecord(
+                  updatedDevice || {
+                    ...pendingDeviceModal.device,
+                    status: "liberado",
+                    ultimo_acesso: nowIso
+                  }
+                );
                 setPendingDeviceModal(null);
               } catch (err: any) {
                 setPendingDeviceModal((prev) =>
@@ -15228,7 +15392,7 @@ export default function App() {
                   pendingDeviceModal.sending ||
                   pendingDeviceModal.code.length !== 6
                 }
-                className="w-full sm:w-auto px-5 py-2.5 bg-[#0b439c] hover:bg-blue-800 disabled:opacity-50 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full sm:w-auto px-5 py-2.5 bg-[#0b439c] hover:bg-blue-800 disabled:opacity-50 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95"
               >
                 {pendingDeviceModal.verifying ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -15238,9 +15402,13 @@ export default function App() {
                 <span>Verificar Dispositivo</span>
               </button>
             </div>
-          </form>
-        </div>
-      )}
+          </motion.form>
+        </motion.div>
+        )}
+      </AnimatePresence>
     </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

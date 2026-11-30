@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
-import { getProtectedAtendimentoEndpoint, getProtectedAtendimentoSecret } from "./securityCipher";
+import { getProtectedAtendimentoEndpoint, getProtectedAtendimentoSecret } from "./securityCipher.js";
 
 /**
  * Cliente Supabase DEDICADO para a Central de Atendimento (schema: geral).

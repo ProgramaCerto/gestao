@@ -1,6 +1,6 @@
 import * as jspdfLib from "jspdf";
-import { AtendimentoItem } from "../App";
-import { LOGO_PROGRAMA_CERTO_BASE64 } from "./logoBase64";
+import type { AtendimentoItem } from "../App";
+import { LOGO_PROGRAMA_CERTO_BASE64 } from "./logoBase64.js";
 
 const JsPdfClass: any = (jspdfLib as any).jsPDF || (jspdfLib as any).default || jspdfLib;
 

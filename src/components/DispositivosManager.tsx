@@ -30,6 +30,7 @@ import {
   DispositivoRecord,
   fetchClientInfo,
   matchDeviceRecord,
+  updateDevicesStatusByIp,
   verifyAccountPasswordInDb
 } from "../lib/deviceDetection";
 
@@ -249,17 +250,14 @@ export const DispositivosManager: React.FC<DispositivosManagerProps> = ({
         setPasswordInput("");
       } else if (action === "block") {
         const nowIso = new Date().toISOString();
-        const { error } = await supabaseGeral
-          .from("dispositivos")
-          .update({
-            status: "bloqueado",
-            e_principal: false,
-            ultimo_acesso: nowIso
-          })
-          .eq("id", device.id)
-          .eq("matricula_usuario", device.matricula_usuario);
-
-        if (error) throw error;
+        await updateDevicesStatusByIp({
+          matricula: device.matricula_usuario,
+          ip: device.ip_dispositivo,
+          fallbackDeviceId: device.id,
+          status: "bloqueado",
+          ultimoAcesso: nowIso,
+          extraFields: { e_principal: false }
+        });
 
         setPasswordModal(null);
         setPasswordInput("");
@@ -366,15 +364,13 @@ export const DispositivosManager: React.FC<DispositivosManagerProps> = ({
     setBusyDeviceId(device.id);
     try {
       const nowIso = new Date().toISOString();
-      const { data: updatedRows, error } = await supabaseGeral
-        .from("dispositivos")
-        .update({ status: "liberado", ultimo_acesso: nowIso })
-        .eq("id", device.id)
-        .eq("matricula_usuario", device.matricula_usuario)
-        .select("*")
-        .single();
-
-      if (error) throw error;
+      const updatedRows = await updateDevicesStatusByIp({
+        matricula: device.matricula_usuario,
+        ip: device.ip_dispositivo,
+        fallbackDeviceId: device.id,
+        status: "liberado",
+        ultimoAcesso: nowIso
+      });
       if (updatedRows && onDeviceUpdated) onDeviceUpdated(updatedRows as DispositivoRecord);
       setFeedback({ type: "success", text: `Dispositivo "${device.modelo_dispositivo}" liberado com sucesso!` });
       await loadDevices();
@@ -415,15 +411,13 @@ export const DispositivosManager: React.FC<DispositivosManagerProps> = ({
       }
 
       const nowIso = new Date().toISOString();
-      const { data: updatedRow, error: dbErr } = await supabaseGeral
-        .from("dispositivos")
-        .update({ status: "liberado", ultimo_acesso: nowIso })
-        .eq("id", emailVerifyModal.device.id)
-        .eq("matricula_usuario", emailVerifyModal.device.matricula_usuario)
-        .select("*")
-        .single();
-
-      if (dbErr) throw dbErr;
+      const updatedRow = await updateDevicesStatusByIp({
+        matricula: emailVerifyModal.device.matricula_usuario,
+        ip: emailVerifyModal.device.ip_dispositivo,
+        fallbackDeviceId: emailVerifyModal.device.id,
+        status: "liberado",
+        ultimoAcesso: nowIso
+      });
       if (updatedRow && onDeviceUpdated) onDeviceUpdated(updatedRow as DispositivoRecord);
 
       setEmailVerifyModal(null);
