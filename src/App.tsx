@@ -2893,15 +2893,28 @@ export default function App() {
 
       if (authMode === "login") {
         // 1. Check in 'geral.usuarios' table for matching user
-        const { data: dbUserCheck } = await supabaseGeral
+        const { data: dbUserRows } = await supabaseGeral
           .from("usuarios")
           .select("*")
           .ilike("email", emailLower)
-          .maybeSingle();
+          .limit(10);
+
+        const matchingDbRows = Array.isArray(dbUserRows) ? dbUserRows : [];
+        const dbUserCheck =
+          matchingDbRows.find(
+            (r: any) =>
+              r?.senha &&
+              passwordsMatch(r.senha, authPassword) &&
+              String(r.papel || "").toLowerCase().includes("admin")
+          ) ||
+          matchingDbRows.find((r: any) => r?.senha && passwordsMatch(r.senha, authPassword)) ||
+          matchingDbRows.find((r: any) => String(r?.papel || "").toLowerCase().includes("admin")) ||
+          matchingDbRows[0] ||
+          null;
 
         // Check local users list as fallback
         const localUserCheck = allUsers.find(
-          u => u.email && u.email.toLowerCase() === emailLower
+          u => u.email && u.email.trim().toLowerCase() === emailLower
         );
 
         const userRecord = dbUserCheck || (localUserCheck ? { ...localUserCheck, senha: localUserCheck.senha || (localUserCheck as any).password } : null);
@@ -2979,14 +2992,14 @@ export default function App() {
                 }
               };
 
-              // Migração silenciosa para formato seguro embaralhado (pc.seg2_) caso ainda estivesse em texto limpo ou formato legado
+              // Migração silenciosa para formato seguro embaralhado (pc.seg3_) caso ainda estivesse em texto limpo ou formato legado
               if (!isLatestScrambleFormat(storedPassword)) {
                 const upgradedPassword = scramblePassword(authPassword);
                 try {
                   if (userRecord.matricula) {
                     await supabaseGeral.from("usuarios").update({ senha: upgradedPassword }).eq("matricula", userRecord.matricula);
                   } else if (emailLower) {
-                    await supabaseGeral.from("usuarios").update({ senha: upgradedPassword }).eq("email", emailLower);
+                    await supabaseGeral.from("usuarios").update({ senha: upgradedPassword }).ilike("email", emailLower);
                   }
                 } catch (e) {}
               }
@@ -3004,7 +3017,7 @@ export default function App() {
                 if (userRecord.matricula) {
                   await supabaseGeral.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("matricula", userRecord.matricula);
                 } else if (emailLower) {
-                  await supabaseGeral.from("usuarios").update({ senha: scramblePassword(authPassword) }).eq("email", emailLower);
+                  await supabaseGeral.from("usuarios").update({ senha: scramblePassword(authPassword) }).ilike("email", emailLower);
                 }
               } catch (e) {}
             } else {
@@ -3039,6 +3052,7 @@ export default function App() {
             .from("usuarios")
             .select("*")
             .ilike("email", emailLower)
+            .limit(1)
             .maybeSingle();
           postAuthCheck = checkByEmail;
         }
@@ -3087,13 +3101,14 @@ export default function App() {
         setAccountType("administrador");
 
         const userMatForSync = extractMatricula(dbUserCheck?.matricula || postAuthCheck?.matricula || loggedUser.matricula || loggedUser.id || "");
+        const syncedScrambledPass = scramblePassword(authPassword);
         try {
           const syncPayload: any = {
             matricula: userMatForSync,
             nome: nameToUse,
             email: emailLower,
             papel: mappedRole,
-            senha: scramblePassword(authPassword),
+            senha: syncedScrambledPass,
             acesso: existingAcesso
           };
           if (existingMotivo) {
@@ -3102,9 +3117,21 @@ export default function App() {
           await supabaseGeral.from("usuarios").upsert(syncPayload, { onConflict: "matricula" });
 
           await supabaseGeral.from("usuarios").update({
-            senha: scramblePassword(authPassword),
+            senha: syncedScrambledPass,
             acesso: existingAcesso
-          }).eq("email", emailLower);
+          }).ilike("email", emailLower);
+
+          setAllUsers(prev => {
+            const updated = prev.map(u =>
+              u.matricula === userMatForSync || u.email?.trim().toLowerCase() === emailLower
+                ? { ...u, senha: syncedScrambledPass, password: syncedScrambledPass }
+                : u
+            );
+            try {
+              localStorage.setItem("aluradev_all_users", JSON.stringify(updated));
+            } catch {}
+            return updated;
+          });
         } catch (err) {
           console.error("Erro ao sincronizar usuario na tabela usuarios:", err);
         }
@@ -3151,7 +3178,8 @@ export default function App() {
         const { data: dbExistingUser } = await supabaseGeral
           .from("usuarios")
           .select("*")
-          .eq("email", emailLower)
+          .ilike("email", emailLower)
+          .limit(1)
           .maybeSingle();
 
         if (dbExistingUser) {
@@ -3197,7 +3225,7 @@ export default function App() {
             senha: scrambledPass,
             papel: mappedRole,
             acesso: "Liberado"
-          }).eq("email", emailLower);
+          }).ilike("email", emailLower);
         } catch (e) {
           console.error("Erro ao sincronizar dados do usuário nas tabelas:", e);
         }
@@ -3325,7 +3353,8 @@ export default function App() {
         const { data } = await supabaseGeral
           .from("usuarios")
           .select("*")
-          .eq("email", clean)
+          .ilike("email", clean)
+          .limit(1)
           .maybeSingle();
         if (data && data.email) return true;
       } catch (err) {
@@ -3487,7 +3516,7 @@ export default function App() {
           await supabaseGeral
             .from("usuarios")
             .update({ senha: scrambledResetPassword })
-            .eq("email", emailToUse);
+            .ilike("email", emailToUse);
         } catch (dbErr) {
           console.error("Erro ao sincronizar senha no Supabase:", dbErr);
         }
@@ -4102,7 +4131,7 @@ export default function App() {
         }
         const { error: uErr } = await supabaseGeral.from("usuarios").update(updatePayload).eq("matricula", targetMat || editingUser.id);
         if (uErr && emailFormatted) {
-          await supabaseGeral.from("usuarios").update(updatePayload).eq("email", emailFormatted);
+          await supabaseGeral.from("usuarios").update(updatePayload).ilike("email", emailFormatted);
         }
       } catch (err) {
         console.error("Erro ao atualizar usuário em usuarios:", err);
@@ -5753,7 +5782,7 @@ export default function App() {
             ? await supabaseGeral.from("usuarios").update(dbUpdates).eq("matricula", userMat)
             : { error: null };
           if (uErr && (currentEmail || pendingProfileChanges.email) && supabaseGeral) {
-            await supabaseGeral.from("usuarios").update(dbUpdates).eq("email", pendingProfileChanges.email || currentEmail);
+            await supabaseGeral.from("usuarios").update(dbUpdates).ilike("email", pendingProfileChanges.email || currentEmail);
           }
           if (scrambledProfilePassword) {
             setAllUsers(prev =>

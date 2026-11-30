@@ -290,14 +290,14 @@ export async function verifyAccountPasswordInDb(params: {
     return { ok: false, error: "Senha incorreta. Verifique e tente novamente." };
   }
 
-  // Se ainda estiver em formato antigo (pc.seg_, pc_sec_ ou texto puro), atualiza silenciosamente para pc.seg2_
+  // Se ainda estiver em formato antigo (pc.seg2_, pc.seg_, pc_seg_, pc_sec_ ou texto puro), atualiza silenciosamente para pc.seg3_
   if (!isLatestScrambleFormat(userRow.senha)) {
     try {
       const upgraded = scramblePassword(trimmedInput);
       if (userRow.matricula) {
         await supabaseGeral.from("usuarios").update({ senha: upgraded }).eq("matricula", userRow.matricula);
       } else if (userRow.email) {
-        await supabaseGeral.from("usuarios").update({ senha: upgraded }).eq("email", userRow.email);
+        await supabaseGeral.from("usuarios").update({ senha: upgraded }).ilike("email", userRow.email);
       }
     } catch {
       // silent upgrade best-effort
