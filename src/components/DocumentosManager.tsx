@@ -124,6 +124,226 @@ export interface FormattedA4Page {
   hasSignaturesOnThisPage: boolean;
 }
 
+function hasSignatureRuleOnPage(
+  rule: string | undefined,
+  pageNumber: number,
+  totalPages: number
+): boolean {
+  if (!rule || rule.trim().toLowerCase() === "ultima" || rule.trim().toLowerCase() === "última") {
+    return pageNumber === totalPages;
+  }
+  const nums = rule
+    .split(/[,\s]+/)
+    .map((n) => parseInt(n.trim(), 10))
+    .filter((n) => !isNaN(n));
+  if (nums.length === 0) return pageNumber === totalPages;
+  return nums.includes(pageNumber);
+}
+
+function splitSingleHtmlSectionByHeight(
+  htmlSection: string,
+  contentSize: number,
+  titleSize: number,
+  maxUsableHeightPx: number
+): string[] {
+  const cleaned = sanitizeDocumentHtml(htmlSection);
+  if (typeof document === "undefined") {
+    return [cleaned];
+  }
+
+  const host = document.createElement("div");
+  host.style.position = "fixed";
+  host.style.left = "-99999px";
+  host.style.top = "0";
+  host.style.width = "698px"; // 794px - 96px (p-12)
+  host.style.visibility = "hidden";
+  host.style.pointerEvents = "none";
+  host.style.fontFamily = "Arial, Helvetica, sans-serif";
+  host.style.fontSize = `${contentSize}px`;
+  host.style.lineHeight = "1.6";
+  host.style.whiteSpace = "pre-wrap";
+  host.style.wordBreak = "break-word";
+
+  const styleEl = document.createElement("style");
+  styleEl.textContent = `
+    .pc-measure-box p, .pc-measure-box div { margin: 4px 0; min-height: 1.4em; font-size: ${contentSize}px; line-height: 1.6; }
+    .pc-measure-box h1, .pc-measure-box h2, .pc-measure-box h3, .pc-measure-box h4 { margin: 12px 0; font-weight: 900; font-size: ${titleSize}px; line-height: 1.3; }
+    .pc-measure-box ul { list-style-type: disc; padding-left: 1.5rem; margin: 6px 0; }
+    .pc-measure-box ol { list-style-type: decimal; padding-left: 1.5rem; margin: 6px 0; }
+    .pc-measure-box li { margin: 2px 0; }
+  `;
+  host.appendChild(styleEl);
+
+  const measureBox = document.createElement("div");
+  measureBox.className = "pc-measure-box";
+  host.appendChild(measureBox);
+  document.body.appendChild(host);
+
+  const getPathNode = (root: Node, path: number[]): Node | null => {
+    let curr: Node | null = root;
+    for (const i of path) {
+      if (!curr || !curr.childNodes || i < 0 || i >= curr.childNodes.length) return null;
+      curr = curr.childNodes[i];
+    }
+    return curr;
+  };
+
+  const splitNodeAtWord = (block: HTMLElement): HTMLElement | null => {
+    const pts: { path: number[]; offset: number }[] = [];
+    const walk = (node: Node, path: number[]) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const t = node.textContent || "";
+        const re = /\S+\s*/g;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(t)) !== null) {
+          pts.push({ path, offset: m.index + m[0].length });
+        }
+        return;
+      }
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const ch = Array.from(node.childNodes);
+        for (let i = 0; i < ch.length; i++) {
+          if (ch[i].nodeType === Node.ELEMENT_NODE && (ch[i] as HTMLElement).tagName === "BR") {
+            pts.push({ path, offset: i });
+          } else {
+            walk(ch[i], [...path, i]);
+          }
+        }
+      }
+    };
+    walk(block, []);
+    if (pts.length <= 1) return null;
+
+    const parent = block.parentNode!;
+    let currentRef: HTMLElement = block;
+    let lo = 0;
+    let hi = pts.length - 1;
+    let best = -1;
+
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const pt = pts[mid];
+      const probe = block.cloneNode(true) as HTMLElement;
+      const target = getPathNode(probe, pt.path);
+      if (target) {
+        const r = document.createRange();
+        r.setStart(target, pt.offset);
+        r.setEnd(probe, probe.childNodes.length);
+        r.deleteContents();
+      }
+      parent.replaceChild(probe, currentRef);
+      currentRef = probe;
+      if (measureBox.scrollHeight <= maxUsableHeightPx) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    parent.replaceChild(block, currentRef);
+
+    if (best < 0) {
+      if (measureBox.children.length === 1) best = 0;
+      else return null;
+    }
+    if (best >= pts.length - 1) return null;
+
+    const chosen = pts[best];
+    const target = getPathNode(block, chosen.path);
+    if (!target) return null;
+    const tr = document.createRange();
+    tr.setStart(target, chosen.offset);
+    tr.setEnd(block, block.childNodes.length);
+    const tailFrag = tr.extractContents();
+    const tail = block.cloneNode(false) as HTMLElement;
+    tail.appendChild(tailFrag);
+    while (tail.firstChild && tail.firstChild.nodeType === Node.ELEMENT_NODE && (tail.firstChild as HTMLElement).tagName === "BR") {
+      tail.removeChild(tail.firstChild);
+    }
+    if (tail.childNodes.length === 0) tail.appendChild(document.createElement("br"));
+    return tail;
+  };
+
+  try {
+    measureBox.innerHTML = cleaned;
+    if (measureBox.scrollHeight <= maxUsableHeightPx) {
+      return [cleaned];
+    }
+
+    const resultPages: string[] = [];
+    let guard = 0;
+    while (measureBox.childNodes.length > 0 && guard < 120) {
+      guard++;
+      if (measureBox.scrollHeight <= maxUsableHeightPx) {
+        resultPages.push(sanitizeDocumentHtml(measureBox.innerHTML));
+        break;
+      }
+
+      const overflow: Node[] = [];
+      let innerGuard = 0;
+      while (measureBox.scrollHeight > maxUsableHeightPx && measureBox.lastChild && innerGuard < 400) {
+        innerGuard++;
+        const last = measureBox.lastChild;
+        const hasMultiple = measureBox.childNodes.length > 1;
+        if (hasMultiple) {
+          measureBox.removeChild(last);
+          if (measureBox.scrollHeight <= maxUsableHeightPx && last.nodeType === Node.ELEMENT_NODE) {
+            measureBox.appendChild(last);
+            const lastEl = last as HTMLElement;
+            const tag = lastEl.tagName.toUpperCase();
+            if ((tag === "UL" || tag === "OL") && lastEl.children.length > 1) {
+              const tailList = lastEl.cloneNode(false) as HTMLElement;
+              while (measureBox.scrollHeight > maxUsableHeightPx && lastEl.children.length > 1) {
+                const li = lastEl.lastElementChild!;
+                lastEl.removeChild(li);
+                tailList.insertBefore(li, tailList.firstChild);
+              }
+              if (measureBox.scrollHeight > maxUsableHeightPx && lastEl.children.length === 1) {
+                measureBox.removeChild(lastEl);
+                while (tailList.firstChild) lastEl.appendChild(tailList.firstChild);
+                overflow.unshift(lastEl);
+              } else if (tailList.children.length > 0) {
+                overflow.unshift(tailList);
+              }
+              break;
+            }
+            const tail = splitNodeAtWord(lastEl);
+            if (tail) {
+              overflow.unshift(tail);
+            } else {
+              measureBox.removeChild(lastEl);
+              overflow.unshift(lastEl);
+            }
+            break;
+          } else {
+            overflow.unshift(last);
+          }
+        } else {
+          if (last.nodeType === Node.ELEMENT_NODE) {
+            const tail = splitNodeAtWord(last as HTMLElement);
+            if (tail) {
+              overflow.unshift(tail);
+            }
+          }
+          break;
+        }
+      }
+
+      resultPages.push(sanitizeDocumentHtml(measureBox.innerHTML));
+      measureBox.innerHTML = "";
+      for (const n of overflow) {
+        measureBox.appendChild(n);
+      }
+    }
+
+    return resultPages.length > 0 ? resultPages : [cleaned];
+  } finally {
+    if (host.parentNode) {
+      host.parentNode.removeChild(host);
+    }
+  }
+}
+
 // Algoritmo preciso de paginação A4 baseado em altura física (794px x 1123px)
 export function paginateDocumentContent({
   titulo,
@@ -131,37 +351,89 @@ export function paginateDocumentContent({
   conteudo,
   contentSize,
   hasSignatures,
+  incluirAssinaturaProgramaCerto,
+  incluirAssinaturaCordenacao,
+  incluirCampoAssinaturaAluno,
+  paginasAssinaturaProgramaCerto,
+  paginasAssinaturaCordenacao,
+  paginasAssinaturaAluno,
 }: {
   titulo: string;
   titleSize: number;
   conteudo: string;
   contentSize: number;
   hasSignatures: boolean;
+  incluirAssinaturaProgramaCerto?: boolean;
+  incluirAssinaturaCordenacao?: boolean;
+  incluirCampoAssinaturaAluno?: boolean;
+  paginasAssinaturaProgramaCerto?: string;
+  paginasAssinaturaCordenacao?: string;
+  paginasAssinaturaAluno?: string;
 }): FormattedA4Page[] {
   // Orçamento vertical em pixels (A4 = 1123px a 96 DPI):
-  const A4_USABLE_HEIGHT = 890;
+  const A4_USABLE_HEIGHT = 880;
+  const SIGN_BOX_HEIGHT = 155;
   const titleCharsPerLine = Math.max(15, Math.floor(670 / (titleSize * 0.58)));
   const titleLinesEst = Math.max(1, Math.ceil(((titulo || "").trim().length || 1) / titleCharsPerLine));
   const titleHeightEst = (titleLinesEst * titleSize * 1.3) + 48; // margem generosa entre título e conteúdo
   const page1MaxHeight = Math.max(220, A4_USABLE_HEIGHT - titleHeightEst);
   const subsequentMaxHeight = A4_USABLE_HEIGHT;
-  const SIGN_BOX_HEIGHT = 145;
 
   const lineHeight = contentSize * 1.6;
   const charsPerLine = Math.max(25, Math.floor(670 / (contentSize * 0.52)));
 
   const textToProcess = conteudo ?? "";
 
-  // Se o conteúdo for HTML rico (ou possuir PAGE_BREAK), fatiar exclusivamente por páginas definidas sem quebrar tags
+  // Se o conteúdo for HTML rico (ou possuir PAGE_BREAK), respeita quebras manuais E fatia seções grandes no limite A4
   if (textToProcess.includes("<!-- PAGE_BREAK -->") || /<(p|h[1-6]|div|ul|ol|li|span|br)[^>]*>/i.test(textToProcess)) {
-    const rawPages = textToProcess.includes("<!-- PAGE_BREAK -->")
+    const rawSections = textToProcess.includes("<!-- PAGE_BREAK -->")
       ? textToProcess.split("<!-- PAGE_BREAK -->")
       : textToProcess.includes("\f")
       ? textToProcess.split("\f")
       : [textToProcess];
 
-    const total = Math.max(1, rawPages.length);
-    return rawPages.map((htmlPage, idx) => ({
+    let slicedHtmlPages: string[] = [];
+    for (const sec of rawSections) {
+      const subPages = splitSingleHtmlSectionByHeight(sec, contentSize, titleSize, A4_USABLE_HEIGHT);
+      slicedHtmlPages.push(...subPages);
+    }
+
+    if (slicedHtmlPages.length === 0) {
+      slicedHtmlPages = ["<p><br></p>"];
+    }
+
+    // Verifica se alguma página com assinaturas precisa de orçamento reduzido (ex: última página)
+    const anyRuleBasedSignatures = Boolean(
+      incluirAssinaturaProgramaCerto || incluirAssinaturaCordenacao || incluirCampoAssinaturaAluno || hasSignatures
+    );
+    if (anyRuleBasedSignatures) {
+      const finalChecked: string[] = [];
+      const provisionalTotal = slicedHtmlPages.length;
+      for (let idx = 0; idx < slicedHtmlPages.length; idx++) {
+        const pageNum = idx + 1;
+        const pageHasSigs =
+          (Boolean(incluirAssinaturaProgramaCerto) && hasSignatureRuleOnPage(paginasAssinaturaProgramaCerto, pageNum, provisionalTotal)) ||
+          (Boolean(incluirAssinaturaCordenacao) && hasSignatureRuleOnPage(paginasAssinaturaCordenacao, pageNum, provisionalTotal)) ||
+          (Boolean(incluirCampoAssinaturaAluno) && hasSignatureRuleOnPage(paginasAssinaturaAluno, pageNum, provisionalTotal)) ||
+          (!incluirAssinaturaProgramaCerto && !incluirAssinaturaCordenacao && !incluirCampoAssinaturaAluno && hasSignatures && pageNum === provisionalTotal);
+
+        if (pageHasSigs) {
+          const splitWithSigBudget = splitSingleHtmlSectionByHeight(
+            slicedHtmlPages[idx],
+            contentSize,
+            titleSize,
+            A4_USABLE_HEIGHT - SIGN_BOX_HEIGHT
+          );
+          finalChecked.push(...splitWithSigBudget);
+        } else {
+          finalChecked.push(slicedHtmlPages[idx]);
+        }
+      }
+      slicedHtmlPages = finalChecked;
+    }
+
+    const total = Math.max(1, slicedHtmlPages.length);
+    return slicedHtmlPages.map((htmlPage, idx) => ({
       pageNumber: idx + 1,
       totalPages: total,
       isFirstPage: idx === 0,
@@ -396,8 +668,26 @@ export function SulfiteDocumentSheet({
       conteudo,
       contentSize,
       hasSignatures: hasAnySignature,
+      incluirAssinaturaProgramaCerto,
+      incluirAssinaturaCordenacao,
+      incluirCampoAssinaturaAluno,
+      paginasAssinaturaProgramaCerto,
+      paginasAssinaturaCordenacao,
+      paginasAssinaturaAluno,
     });
-  }, [titulo, titleSize, conteudo, contentSize, hasAnySignature]);
+  }, [
+    titulo,
+    titleSize,
+    conteudo,
+    contentSize,
+    hasAnySignature,
+    incluirAssinaturaProgramaCerto,
+    incluirAssinaturaCordenacao,
+    incluirCampoAssinaturaAluno,
+    paginasAssinaturaProgramaCerto,
+    paginasAssinaturaCordenacao,
+    paginasAssinaturaAluno,
+  ]);
 
   useEffect(() => {
     const updateScale = () => {
@@ -467,7 +757,7 @@ export function SulfiteDocumentSheet({
               >
                 {/* Folha A4 individual pura (794px x 1123px) */}
                 <div
-                  className="bg-white text-zinc-900 p-8 sm:p-12 flex flex-col justify-between"
+                  className="bg-white text-zinc-900 p-12 flex flex-col justify-between"
                   style={{
                     width: "794px",
                     height: "1123px",

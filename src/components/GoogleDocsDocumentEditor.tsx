@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   ArrowLeft,
@@ -171,7 +171,10 @@ export function parseInitialPages(content: string | undefined): string[] {
  * Junta as páginas HTML em um único documento persistido no Supabase
  */
 export function joinPagesToContent(pages: string[]): string {
-  return sanitizeDocumentHtml(pages.join(PAGE_BREAK_MARKER));
+  const joined = pages
+    .join(PAGE_BREAK_MARKER)
+    .replace(/<span[^>]*class=["'][^"']*pc-caret-anchor[^"']*["'][^>]*><\/span>/gi, "");
+  return sanitizeDocumentHtml(joined);
 }
 
 // Verifica se uma assinatura deve aparecer em determinada página (1-indexed)
@@ -274,6 +277,393 @@ function normalizeFontTagsToSpans(root: HTMLElement, explicitFontFamily?: string
     }
     fontEl.parentNode?.replaceChild(span, fontEl);
   }
+}
+
+const BLOCK_ELEMENT_TAGS = new Set(["P", "DIV", "H1", "H2", "H3", "H4", "UL", "OL", "BLOCKQUOTE", "HR"]);
+
+function isEffectivelyEmptyPageHtml(html: string): boolean {
+  const stripped = (html || "")
+    .replace(/<span[^>]*class=["'][^"']*pc-caret-anchor[^"']*["'][^>]*><\/span>/gi, "")
+    .replace(/<br\s*\/?>/gi, "")
+    .replace(/&nbsp;/gi, "")
+    .replace(/\u00a0/g, "")
+    .replace(/<[^>]+>/g, "")
+    .trim();
+  return stripped.length === 0;
+}
+
+function moveCaretToEndOfElement(el: HTMLElement) {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+function moveCaretToStartOfElement(el: HTMLElement) {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+function isCaretAtStartOfEditable(editable: HTMLElement): boolean {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return false;
+  const range = sel.getRangeAt(0);
+  if (!editable.contains(range.startContainer)) return false;
+  const pre = document.createRange();
+  pre.selectNodeContents(editable);
+  pre.setEnd(range.startContainer, range.startOffset);
+  return pre.toString().replace(/\u00a0/g, " ").trim().length === 0 && !pre.cloneContents().querySelector("br:not(:last-child)");
+}
+
+function isCaretAtEndOfEditable(editable: HTMLElement): boolean {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return false;
+  const range = sel.getRangeAt(0);
+  if (!editable.contains(range.endContainer)) return false;
+  const post = document.createRange();
+  post.selectNodeContents(editable);
+  post.setStart(range.endContainer, range.endOffset);
+  return post.toString().replace(/\u00a0/g, " ").trim().length === 0;
+}
+
+function normalizeDirectInlineChildren(editable: HTMLElement) {
+  const children = Array.from(editable.childNodes);
+  let hasLooseInline = false;
+  for (const ch of children) {
+    if (ch.nodeType === Node.TEXT_NODE && (ch.textContent || "").length > 0) {
+      hasLooseInline = true;
+      break;
+    }
+    if (ch.nodeType === Node.ELEMENT_NODE && !BLOCK_ELEMENT_TAGS.has((ch as HTMLElement).tagName.toUpperCase())) {
+      hasLooseInline = true;
+      break;
+    }
+  }
+  if (!hasLooseInline) return;
+
+  const frag = document.createDocumentFragment();
+  let currentP: HTMLParagraphElement | null = null;
+
+  const flushP = () => {
+    if (currentP) {
+      if (currentP.childNodes.length === 0) {
+        const br = document.createElement("br");
+        currentP.appendChild(br);
+      }
+      frag.appendChild(currentP);
+      currentP = null;
+    }
+  };
+
+  for (const ch of children) {
+    if (ch.nodeType === Node.ELEMENT_NODE) {
+      const tag = (ch as HTMLElement).tagName.toUpperCase();
+      if (BLOCK_ELEMENT_TAGS.has(tag)) {
+        flushP();
+        frag.appendChild(ch);
+        continue;
+      }
+      if (tag === "BR") {
+        if (currentP) {
+          flushP();
+        } else {
+          const emptyP = document.createElement("p");
+          emptyP.appendChild(ch);
+          frag.appendChild(emptyP);
+        }
+        continue;
+      }
+    }
+    if (!currentP) {
+      currentP = document.createElement("p");
+    }
+    currentP.appendChild(ch);
+  }
+  flushP();
+
+  editable.innerHTML = "";
+  editable.appendChild(frag);
+}
+
+function getNodeByPath(root: Node, path: number[]): Node | null {
+  let curr: Node | null = root;
+  for (const idx of path) {
+    if (!curr || !curr.childNodes || idx < 0 || idx >= curr.childNodes.length) return null;
+    curr = curr.childNodes[idx];
+  }
+  return curr;
+}
+
+interface SplitPoint {
+  path: number[];
+  offset: number;
+  removeLeadingBr?: boolean;
+}
+
+function collectSplitPoints(block: HTMLElement): SplitPoint[] {
+  const points: SplitPoint[] = [];
+
+  const walk = (node: Node, path: number[]) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const txt = node.textContent || "";
+      const regex = /\S+\s*/g;
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(txt)) !== null) {
+        const endOffset = match.index + match[0].length;
+        if (endOffset > 0 && endOffset <= txt.length) {
+          points.push({ path, offset: endOffset });
+        }
+      }
+      return;
+    }
+
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as HTMLElement;
+      if (el.classList.contains("pc-caret-anchor")) {
+        return;
+      }
+      const children = Array.from(el.childNodes);
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (child.nodeType === Node.ELEMENT_NODE && (child as HTMLElement).tagName.toUpperCase() === "BR") {
+          points.push({ path, offset: i, removeLeadingBr: true });
+        } else {
+          walk(child, [...path, i]);
+        }
+      }
+    }
+  };
+
+  walk(block, []);
+  return points;
+}
+
+function cleanupSplitTailBlock(tailBlock: HTMLElement, removeLeadingBr?: boolean) {
+  if (removeLeadingBr) {
+    let curr: ChildNode | null = tailBlock.firstChild;
+    while (
+      curr &&
+      ((curr.nodeType === Node.TEXT_NODE && !(curr.textContent || "").trim()) ||
+        (curr.nodeType === Node.ELEMENT_NODE &&
+          (curr as HTMLElement).classList.contains("pc-caret-anchor")))
+    ) {
+      if (
+        curr.nodeType === Node.ELEMENT_NODE &&
+        (curr as HTMLElement).classList.contains("pc-caret-anchor")
+      ) {
+        curr = curr.nextSibling;
+        continue;
+      }
+      const next = curr.nextSibling;
+      curr.parentNode?.removeChild(curr);
+      curr = next;
+    }
+    const br = tailBlock.querySelector("br");
+    if (br && !br.previousSibling) {
+      br.remove();
+    }
+  }
+
+  // Remove empty whitespace-only leading text nodes on the tail block
+  while (
+    tailBlock.firstChild &&
+    tailBlock.firstChild.nodeType === Node.TEXT_NODE &&
+    !(tailBlock.firstChild.textContent || "").trim()
+  ) {
+    tailBlock.removeChild(tailBlock.firstChild);
+  }
+
+  // Prune empty inline wrappers left around the split edge (preserving pc-caret-anchor)
+  const pruneEmptyInlines = (root: HTMLElement) => {
+    const children = Array.from(root.childNodes);
+    for (const ch of children) {
+      if (ch.nodeType === Node.ELEMENT_NODE) {
+        const el = ch as HTMLElement;
+        if (el.classList.contains("pc-caret-anchor") || el.tagName.toUpperCase() === "BR") continue;
+        pruneEmptyInlines(el);
+        if (el.childNodes.length === 0) {
+          el.remove();
+        }
+      }
+    }
+  };
+  pruneEmptyInlines(tailBlock);
+
+  if (tailBlock.childNodes.length === 0) {
+    tailBlock.appendChild(document.createElement("br"));
+  }
+}
+
+function splitBlockElementAtWordBoundary(
+  block: HTMLElement,
+  editable: HTMLElement,
+  maxH: number,
+  mustKeepAtLeastOnePart: boolean
+): HTMLElement | null {
+  const points = collectSplitPoints(block);
+  if (points.length <= 1) {
+    return null;
+  }
+
+  const parent = block.parentNode;
+  if (!parent) return null;
+
+  let currentRef: HTMLElement = block;
+  let lo = 0;
+  let hi = points.length - 1;
+  let best = -1;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const pt = points[mid];
+    const probe = block.cloneNode(true) as HTMLElement;
+    const targetNode = getNodeByPath(probe, pt.path);
+    if (targetNode) {
+      const r = document.createRange();
+      r.setStart(targetNode, pt.offset);
+      r.setEnd(probe, probe.childNodes.length);
+      r.deleteContents();
+    }
+    if (probe.childNodes.length === 0) {
+      probe.appendChild(document.createElement("br"));
+    }
+    parent.replaceChild(probe, currentRef);
+    currentRef = probe;
+
+    if (editable.scrollHeight <= maxH) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  // Restaura o bloco original
+  parent.replaceChild(block, currentRef);
+
+  if (best < 0) {
+    if (mustKeepAtLeastOnePart && points.length > 1) {
+      best = 0;
+    } else {
+      return null;
+    }
+  }
+
+  if (best >= points.length - 1) {
+    // Último ponto cobre tudo; move o bloco inteiro se não couber
+    return null;
+  }
+
+  const chosen = points[best];
+  const targetNode = getNodeByPath(block, chosen.path);
+  if (!targetNode) return null;
+
+  const tailRange = document.createRange();
+  tailRange.setStart(targetNode, chosen.offset);
+  tailRange.setEnd(block, block.childNodes.length);
+  const tailFrag = tailRange.extractContents();
+
+  const tailBlock = block.cloneNode(false) as HTMLElement;
+  tailBlock.appendChild(tailFrag);
+  cleanupSplitTailBlock(tailBlock, chosen.removeLeadingBr);
+
+  if (block.childNodes.length === 0) {
+    block.appendChild(document.createElement("br"));
+  }
+
+  return tailBlock;
+}
+
+function extractOverflowNodesFromEditable(
+  editable: HTMLElement,
+  maxH: number
+): HTMLElement[] {
+  normalizeDirectInlineChildren(editable);
+
+  const overflowNodes: HTMLElement[] = [];
+  let safetyGuard = 0;
+
+  while (editable.scrollHeight > maxH && editable.lastElementChild && safetyGuard < 500) {
+    safetyGuard++;
+    const last = editable.lastElementChild as HTMLElement;
+    const onlyOneRemaining = editable.children.length === 1;
+    const tag = last.tagName.toUpperCase();
+
+    if (!onlyOneRemaining) {
+      editable.removeChild(last);
+
+      // Se ao remover este bloco a página voltou a caber, tentamos dividir este último bloco para não deixar lacuna vazia
+      if (editable.scrollHeight <= maxH) {
+        editable.appendChild(last);
+
+        if (tag === "UL" || tag === "OL") {
+          const tailList = last.cloneNode(false) as HTMLElement;
+          while (editable.scrollHeight > maxH && last.children.length > 1) {
+            const li = last.lastElementChild as HTMLElement;
+            last.removeChild(li);
+            tailList.insertBefore(li, tailList.firstChild);
+          }
+          if (editable.scrollHeight > maxH && last.children.length === 1) {
+            // Nenhum <li> coube nesta página -> move a lista inteira
+            editable.removeChild(last);
+            while (tailList.firstChild) {
+              last.appendChild(tailList.firstChild);
+            }
+            overflowNodes.unshift(last);
+          } else {
+            if (tailList.children.length > 0) {
+              overflowNodes.unshift(tailList);
+            }
+          }
+          break;
+        }
+
+        const tailBlock = splitBlockElementAtWordBoundary(last, editable, maxH, false);
+        if (tailBlock) {
+          overflowNodes.unshift(tailBlock);
+        } else {
+          // O bloco inteiro não cabe nem na primeira palavra -> move o bloco inteiro
+          editable.removeChild(last);
+          overflowNodes.unshift(last);
+        }
+        break;
+      } else {
+        overflowNodes.unshift(last);
+      }
+    } else {
+      // Único elemento na página e ainda excede maxH -> tenta dividir mantendo ao menos 1 parte aqui
+      if (tag === "UL" || tag === "OL") {
+        if (last.children.length > 1) {
+          const tailList = last.cloneNode(false) as HTMLElement;
+          while (editable.scrollHeight > maxH && last.children.length > 1) {
+            const li = last.lastElementChild as HTMLElement;
+            last.removeChild(li);
+            tailList.insertBefore(li, tailList.firstChild);
+          }
+          if (tailList.children.length > 0) {
+            overflowNodes.unshift(tailList);
+          }
+        }
+        break;
+      }
+
+      const tailBlock = splitBlockElementAtWordBoundary(last, editable, maxH, true);
+      if (tailBlock) {
+        overflowNodes.unshift(tailBlock);
+      }
+      break;
+    }
+  }
+
+  return overflowNodes;
 }
 
 export function GoogleDocsDocumentEditor({
@@ -384,9 +774,20 @@ export function GoogleDocsDocumentEditor({
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
 
   const editableRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const pageBodyRefs = useRef<(HTMLDivElement | null)[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
   const savedRangeRef = useRef<{ pageIdx: number; range: Range } | null>(null);
+  const pagesHtmlRef = useRef<string[]>(pagesHtml);
+  const pendingDomSyncRef = useRef<Set<number>>(new Set());
+  const pendingCaretPageRef = useRef<number | null>(null);
+  const isComposingRef = useRef<boolean>(false);
+  const reflowRafRef = useRef<number | null>(null);
+  const [pageFillPercents, setPageFillPercents] = useState<Record<number, number>>({});
   const [scale, setScale] = useState<number>(1);
+
+  useEffect(() => {
+    pagesHtmlRef.current = pagesHtml;
+  }, [pagesHtml]);
 
   const showToast = useCallback((msg: string, ms = 2500) => {
     setFeedbackToast(msg);
@@ -575,10 +976,298 @@ export function GoogleDocsDocumentEditor({
     paginasAluno,
   ]);
 
+  const updateAllPageFillPercents = useCallback(() => {
+    const nextPercents: Record<number, number> = {};
+    const total = pagesHtmlRef.current.length;
+    for (let i = 0; i < total; i++) {
+      const bodyEl = pageBodyRefs.current[i];
+      const editableEl = editableRefs.current[i];
+      if (!bodyEl || !editableEl) continue;
+      const maxH = Math.max(120, bodyEl.clientHeight - 4);
+      const usedH = editableEl.scrollHeight;
+      nextPercents[i] = Math.min(100, Math.max(0, Math.round((usedH / maxH) * 100)));
+    }
+    setPageFillPercents((prev) => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(nextPercents);
+      if (
+        prevKeys.length === nextKeys.length &&
+        nextKeys.every((k) => prev[Number(k)] === nextPercents[Number(k)])
+      ) {
+        return prev;
+      }
+      return nextPercents;
+    });
+  }, []);
+
+  const checkAndReflowPages = useCallback(
+    (startIdx = 0, markAsDirty = true) => {
+      if (isComposingRef.current) return;
+
+      const total = pagesHtmlRef.current.length;
+      for (let pIdx = Math.max(0, startIdx); pIdx < total; pIdx++) {
+        const bodyEl = pageBodyRefs.current[pIdx];
+        const editableEl = editableRefs.current[pIdx];
+        if (!bodyEl || !editableEl) continue;
+
+        const maxH = Math.max(120, bodyEl.clientHeight - 4);
+        if (editableEl.scrollHeight <= maxH) {
+          continue;
+        }
+
+        // Há estouro vertical nesta folha!
+        // Verifica se a seleção/cursor atual está dentro desta folha para acompanhá-lo caso vá para a próxima página
+        const sel = window.getSelection();
+        let hadAnchorInserted = false;
+        let savedAnchorAfterCaret: { parent: Node; offset: number } | null = null;
+
+        if (sel && sel.rangeCount > 0 && editableEl.contains(sel.anchorNode)) {
+          try {
+            const range = sel.getRangeAt(0).cloneRange();
+            range.collapse(true);
+            const anchorSpan = document.createElement("span");
+            anchorSpan.className = "pc-caret-anchor";
+            range.insertNode(anchorSpan);
+            hadAnchorInserted = true;
+            savedAnchorAfterCaret = {
+              parent: anchorSpan.parentNode!,
+              offset: Array.from(anchorSpan.parentNode!.childNodes).indexOf(anchorSpan),
+            };
+          } catch {}
+        }
+
+        const overflowNodes = extractOverflowNodesFromEditable(editableEl, maxH);
+        if (overflowNodes.length === 0) {
+          if (hadAnchorInserted) {
+            const leftover = editableEl.querySelector(".pc-caret-anchor");
+            if (leftover) {
+              const parent = leftover.parentNode;
+              const idx = parent ? Array.from(parent.childNodes).indexOf(leftover) : 0;
+              leftover.remove();
+              if (parent && sel) {
+                const r = document.createRange();
+                r.setStart(parent, Math.min(idx, parent.childNodes.length));
+                r.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(r);
+              }
+            }
+          }
+          continue;
+        }
+
+        const overflowDiv = document.createElement("div");
+        for (const n of overflowNodes) {
+          overflowDiv.appendChild(n);
+        }
+
+        const caretMovedToNextPage = Boolean(overflowDiv.querySelector(".pc-caret-anchor"));
+
+        // Se o cursor permaneceu nesta folha (ex.: usuário digitou no topo e empurrou o fim), restaura já na página atual
+        if (hadAnchorInserted && !caretMovedToNextPage) {
+          const anchorInCurrent = editableEl.querySelector(".pc-caret-anchor");
+          if (anchorInCurrent) {
+            const parent = anchorInCurrent.parentNode;
+            const prevSib = anchorInCurrent.previousSibling;
+            const nextSib = anchorInCurrent.nextSibling;
+            const idx = parent ? Array.from(parent.childNodes).indexOf(anchorInCurrent) : 0;
+            anchorInCurrent.remove();
+            if (sel) {
+              const r = document.createRange();
+              if (prevSib && prevSib.nodeType === Node.TEXT_NODE) {
+                r.setStart(prevSib, (prevSib.textContent || "").length);
+              } else if (nextSib && nextSib.nodeType === Node.TEXT_NODE) {
+                r.setStart(nextSib, 0);
+              } else if (parent) {
+                r.setStart(parent, Math.min(idx, parent.childNodes.length));
+              }
+              r.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(r);
+            }
+          } else if (savedAnchorAfterCaret && sel) {
+            try {
+              const r = document.createRange();
+              r.setStart(
+                savedAnchorAfterCaret.parent,
+                Math.min(savedAnchorAfterCaret.offset, savedAnchorAfterCaret.parent.childNodes.length)
+              );
+              r.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(r);
+            } catch {}
+          }
+        }
+
+        const keptHtml = sanitizeDocumentHtml(editableEl.innerHTML);
+        const overflowHtmlWithAnchor = sanitizeDocumentHtml(overflowDiv.innerHTML);
+
+        const nextPages = [...pagesHtmlRef.current];
+        nextPages[pIdx] = keptHtml;
+
+        if (pIdx + 1 < nextPages.length) {
+          const existingNext = nextPages[pIdx + 1] || "";
+          nextPages[pIdx + 1] = isEffectivelyEmptyPageHtml(existingNext)
+            ? overflowHtmlWithAnchor
+            : `${overflowHtmlWithAnchor}${existingNext}`;
+        } else {
+          nextPages.push(overflowHtmlWithAnchor);
+        }
+
+        pendingDomSyncRef.current.add(pIdx + 1);
+        if (caretMovedToNextPage) {
+          pendingCaretPageRef.current = pIdx + 1;
+          setActivePageIndex(pIdx + 1);
+        }
+        if (!markAsDirty) {
+          skipNextDirtyMarkRef.current = true;
+        }
+        pagesHtmlRef.current = nextPages;
+        setPagesHtml(nextPages);
+        updateAllPageFillPercents();
+        return;
+      }
+
+      updateAllPageFillPercents();
+    },
+    [updateAllPageFillPercents]
+  );
+
+  const scheduleOverflowCheck = useCallback(
+    (startIdx = 0, markAsDirty = true) => {
+      if (reflowRafRef.current !== null) {
+        cancelAnimationFrame(reflowRafRef.current);
+      }
+      reflowRafRef.current = requestAnimationFrame(() => {
+        reflowRafRef.current = null;
+        checkAndReflowPages(startIdx, markAsDirty);
+      });
+    },
+    [checkAndReflowPages]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (reflowRafRef.current !== null) {
+        cancelAnimationFrame(reflowRafRef.current);
+      }
+    };
+  }, []);
+
+  // Sincroniza DOM de páginas modificadas programaticamente, posiciona cursor e verifica cascata
+  useLayoutEffect(() => {
+    let hadPendingWork = false;
+
+    if (pendingDomSyncRef.current.size > 0) {
+      hadPendingWork = true;
+      const toSync = Array.from(pendingDomSyncRef.current);
+      pendingDomSyncRef.current.clear();
+
+      for (const idx of toSync) {
+        const el = editableRefs.current[idx];
+        const targetHtml = sanitizeDocumentHtml(pagesHtml[idx] ?? "<p><br></p>");
+        if (el && el.innerHTML !== targetHtml) {
+          el.innerHTML = targetHtml;
+          el.setAttribute("data-mounted", "true");
+        }
+      }
+    }
+
+    if (pendingCaretPageRef.current !== null) {
+      hadPendingWork = true;
+      const targetIdx = pendingCaretPageRef.current;
+      pendingCaretPageRef.current = null;
+      const targetEl = editableRefs.current[targetIdx];
+      if (targetEl) {
+        try {
+          targetEl.focus({ preventScroll: true });
+        } catch {
+          targetEl.focus();
+        }
+
+        const anchor = targetEl.querySelector(".pc-caret-anchor");
+        const sel = window.getSelection();
+        if (anchor && sel) {
+          const parent = anchor.parentNode;
+          const prevSib = anchor.previousSibling;
+          const nextSib = anchor.nextSibling;
+          const idx = parent ? Array.from(parent.childNodes).indexOf(anchor) : 0;
+          anchor.remove();
+          if (parent && parent.childNodes.length === 0 && parent !== targetEl) {
+            parent.appendChild(document.createElement("br"));
+          }
+
+          const range = document.createRange();
+          if (prevSib && prevSib.nodeType === Node.TEXT_NODE) {
+            range.setStart(prevSib, (prevSib.textContent || "").length);
+          } else if (nextSib && nextSib.nodeType === Node.TEXT_NODE) {
+            range.setStart(nextSib, 0);
+          } else if (parent) {
+            range.setStart(parent, Math.min(idx, parent.childNodes.length));
+          } else {
+            range.selectNodeContents(targetEl);
+            range.collapse(true);
+          }
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+
+          // Limpa a string de página removendo a marca pc-caret-anchor sem disparar sujo extra
+          const cleanedHtml = sanitizeDocumentHtml(targetEl.innerHTML);
+          if (pagesHtmlRef.current[targetIdx] !== cleanedHtml) {
+            const copy = [...pagesHtmlRef.current];
+            copy[targetIdx] = cleanedHtml;
+            pagesHtmlRef.current = copy;
+            skipNextDirtyMarkRef.current = true;
+            setPagesHtml(copy);
+          }
+        } else {
+          moveCaretToStartOfElement(targetEl);
+        }
+
+        requestAnimationFrame(() => {
+          targetEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          syncSelectionToolbarState();
+        });
+      }
+    }
+
+    if (hadPendingWork) {
+      scheduleOverflowCheck(0);
+    } else {
+      updateAllPageFillPercents();
+    }
+  }, [pagesHtml, scheduleOverflowCheck, syncSelectionToolbarState, updateAllPageFillPercents]);
+
+  // Reflow automático na abertura e sempre que tamanhos de letra, fonte ou assinaturas mudarem
+  const didRunInitialReflowRef = useRef(false);
+  useEffect(() => {
+    const isInitial = !didRunInitialReflowRef.current;
+    didRunInitialReflowRef.current = true;
+    scheduleOverflowCheck(0, !isInitial);
+    const afterAnimTimer = setTimeout(() => {
+      updateAllPageFillPercents();
+    }, 240);
+    return () => clearTimeout(afterAnimTimer);
+  }, [
+    docTamanhoTitulo,
+    docTamanhoConteudo,
+    docFontFamily,
+    incluirAssinaturaProgramaCerto,
+    paginasProgramaCerto,
+    incluirAssinaturaCordenacao,
+    paginasCordenacao,
+    incluirAssinaturaAluno,
+    paginasAluno,
+    scheduleOverflowCheck,
+    updateAllPageFillPercents,
+  ]);
+
   const handlePageHtmlInput = (pIdx: number, newHtml: string) => {
     setPagesHtml((prev) => {
       const copy = [...prev];
       copy[pIdx] = newHtml;
+      pagesHtmlRef.current = copy;
       return copy;
     });
   };
@@ -623,6 +1312,7 @@ export function GoogleDocsDocumentEditor({
     if (!container) return;
     handlePageHtmlInput(pIdx, container.innerHTML);
     syncSelectionToolbarState();
+    scheduleOverflowCheck(pIdx);
   };
 
   // Executa comando padrão de edição (bold, italic, underline, strikeThrough, lists, undo, redo, removeFormat, foreColor)
@@ -742,7 +1432,11 @@ export function GoogleDocsDocumentEditor({
           blockEl.style.fontSize = `${clamped}px`;
         }
       }
-      if (container) syncPageAfterCommand(pIdx, container);
+      if (container) {
+        syncPageAfterCommand(pIdx, container);
+      } else {
+        scheduleOverflowCheck(0);
+      }
     }
   };
 
@@ -764,20 +1458,49 @@ export function GoogleDocsDocumentEditor({
   };
 
   const handleAddNewPage = () => {
-    setPagesHtml((prev) => [...prev, "<p><br></p>"]);
     const nextIdx = pagesHtml.length;
+    setPagesHtml((prev) => {
+      const next = [...prev, "<p><br></p>"];
+      pagesHtmlRef.current = next;
+      return next;
+    });
+    pendingDomSyncRef.current.add(nextIdx);
     setActivePageIndex(nextIdx);
     showToast(`Nova folha (Página ${nextIdx + 1}) adicionada!`, 2200);
     setTimeout(() => {
-      editableRefs.current[nextIdx]?.focus();
-    }, 350);
+      const el = editableRefs.current[nextIdx];
+      if (el) {
+        el.focus();
+        moveCaretToStartOfElement(el);
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    }, 120);
   };
 
-  const handleRemovePage = (idxToRemove: number) => {
-    if (pagesHtml.length <= 1) return;
-    setPagesHtml((prev) => prev.filter((_, idx) => idx !== idxToRemove));
-    setActivePageIndex((prev) => Math.max(0, Math.min(prev, pagesHtml.length - 2)));
-    showToast("Folha removida.", 2000);
+  const handleRemovePage = (idxToRemove: number, focusPreviousOnRemove = false) => {
+    if (pagesHtmlRef.current.length <= 1) return;
+    const prevLen = pagesHtmlRef.current.length;
+    for (let i = idxToRemove; i < prevLen - 1; i++) {
+      pendingDomSyncRef.current.add(i);
+    }
+    setPagesHtml((prev) => {
+      const filtered = prev.filter((_, idx) => idx !== idxToRemove);
+      pagesHtmlRef.current = filtered;
+      return filtered;
+    });
+    const nextActive = Math.max(0, Math.min(idxToRemove - 1, prevLen - 2));
+    setActivePageIndex(nextActive);
+    if (focusPreviousOnRemove) {
+      setTimeout(() => {
+        const prevEl = editableRefs.current[nextActive];
+        if (prevEl) {
+          prevEl.focus();
+          moveCaretToEndOfElement(prevEl);
+        }
+      }, 30);
+    } else {
+      showToast("Folha removida.", 2000);
+    }
   };
 
   const buildLatestDocSnapshot = useCallback((): { doc: DocumentItem; latestPages: string[] } => {
@@ -902,6 +1625,7 @@ export function GoogleDocsDocumentEditor({
           line-height: 1.55;
         }
         .doc-editable-sheet p,
+        .doc-editable-sheet div,
         .doc-editable-sheet div.doc-text {
           margin: 0 0 4px 0;
           min-height: 1.4em;
@@ -1820,6 +2544,9 @@ export function GoogleDocsDocumentEditor({
 
           const scaledW = Math.round(794 * scale);
           const scaledH = Math.round(1123 * scale);
+          const fillPercent = pageFillPercents[pIdx] ?? 0;
+          const isNearLimit = fillPercent >= 82;
+          const isAtLimit = fillPercent >= 95;
 
           return (
             <motion.div
@@ -1827,29 +2554,60 @@ export function GoogleDocsDocumentEditor({
               initial={{ opacity: 0, y: 18, scale: 0.985 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={{ duration: 0.28, delay: Math.min(pIdx * 0.05, 0.15), ease: [0.22, 1, 0.36, 1] }}
-              className="w-full flex flex-col items-center space-y-8"
+              className="w-full flex flex-col items-center space-y-3"
             >
-              {pIdx > 0 && (
-                <div className="w-full max-w-[794px] flex items-center justify-between gap-3 py-1 select-none">
-                  <div className="h-px bg-slate-300 flex-1 border-t border-dashed border-slate-400" />
-                  <div className="flex items-center gap-2 bg-white px-3 py-1 rounded-full border border-slate-300 shadow-2xs">
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-500 tabular-nums">
-                      Página {pageNumber} • Início da Folha
-                    </span>
-                    {pagesHtml.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemovePage(pIdx)}
-                        className="text-rose-500 hover:text-rose-700 p-0.5 rounded cursor-pointer transition-transform active:scale-90"
-                        title="Remover esta folha extra"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                  <div className="h-px bg-slate-300 flex-1 border-t border-dashed border-slate-400" />
+              {/* Indicador de Folha & Capacidade (para o usuário saber exatamente quando a página vai acabar) */}
+              <div
+                style={{ width: `${scaledW}px` }}
+                className="flex flex-wrap items-center justify-between gap-2 px-1 select-none"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-300 shadow-2xs tabular-nums">
+                    Folha {pageNumber} de {totalPagesCount}
+                  </span>
+                  {pIdx > 0 && pagesHtml.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemovePage(pIdx)}
+                      className="text-rose-600 hover:text-rose-700 bg-white hover:bg-rose-50 px-2 py-1 rounded-lg border border-rose-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                      title="Remover esta folha extra"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span className="hidden sm:inline">Remover folha</span>
+                    </button>
+                  )}
                 </div>
-              )}
+
+                <div className="flex items-center gap-2 bg-white px-2.5 py-1 rounded-lg border border-slate-300 shadow-2xs">
+                  <div className="w-20 sm:w-28 h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-200 rounded-full ${
+                        isAtLimit
+                          ? "bg-rose-500"
+                          : isNearLimit
+                          ? "bg-amber-500"
+                          : "bg-[#0b439c]"
+                      }`}
+                      style={{ width: `${fillPercent}%` }}
+                    />
+                  </div>
+                  <span
+                    className={`text-[10px] font-black tabular-nums ${
+                      isAtLimit
+                        ? "text-rose-600"
+                        : isNearLimit
+                        ? "text-amber-600"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    {isAtLimit
+                      ? `100% • Próxima linha vai para Pág. ${pageNumber + 1}`
+                      : isNearLimit
+                      ? `${fillPercent}% • Quase no limite`
+                      : `${fillPercent}% ocupado`}
+                  </span>
+                </div>
+              </div>
 
               <div
                 style={{
@@ -1857,10 +2615,12 @@ export function GoogleDocsDocumentEditor({
                   height: `${scaledH}px`,
                   position: "relative",
                 }}
-                className="shrink-0 transition-shadow duration-300 shadow-2xl rounded-xs border border-slate-300 bg-white"
+                className={`shrink-0 transition-shadow duration-300 shadow-2xl rounded-xs border bg-white ${
+                  activePageIndex === pIdx ? "border-blue-400 ring-2 ring-blue-500/15" : "border-slate-300"
+                }`}
               >
                 <div
-                  className="bg-white text-zinc-900 p-8 sm:p-12 flex flex-col justify-between"
+                  className="bg-white text-zinc-900 p-12 flex flex-col justify-between"
                   style={{
                     width: "794px",
                     height: "1123px",
@@ -1872,9 +2632,13 @@ export function GoogleDocsDocumentEditor({
                     top: 0,
                     left: 0,
                   }}
-                  onClick={() => {
+                  onClick={(e) => {
                     setActivePageIndex(pIdx);
-                    editableRefs.current[pIdx]?.focus();
+                    const ed = editableRefs.current[pIdx];
+                    if (ed && e.target !== ed && !ed.contains(e.target as Node)) {
+                      ed.focus();
+                      moveCaretToEndOfElement(ed);
+                    }
                   }}
                 >
                   {/* TOPO DA FOLHA */}
@@ -1901,8 +2665,22 @@ export function GoogleDocsDocumentEditor({
                       </div>
                     </div>
 
-                    {/* CORPO EDITÁVEL HTML */}
-                    <div className="w-full flex-1 flex flex-col min-h-0 relative overflow-y-auto overscroll-contain">
+                    {/* CORPO EDITÁVEL HTML (Com limite físico A4 e quebra automática para a próxima folha) */}
+                    <div
+                      ref={(el) => {
+                        pageBodyRefs.current[pIdx] = el;
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActivePageIndex(pIdx);
+                        const ed = editableRefs.current[pIdx];
+                        if (ed && e.target !== ed && !ed.contains(e.target as Node)) {
+                          ed.focus();
+                          moveCaretToEndOfElement(ed);
+                        }
+                      }}
+                      className="w-full flex-1 flex flex-col min-h-0 relative overflow-hidden cursor-text"
+                    >
                       <div
                         ref={(el) => {
                           editableRefs.current[pIdx] = el;
@@ -1914,10 +2692,62 @@ export function GoogleDocsDocumentEditor({
                         data-page-index={pIdx}
                         contentEditable
                         suppressContentEditableWarning
+                        onCompositionStart={() => {
+                          isComposingRef.current = true;
+                        }}
+                        onCompositionEnd={(e) => {
+                          isComposingRef.current = false;
+                          const target = e.currentTarget;
+                          handlePageHtmlInput(pIdx, target.innerHTML);
+                          syncSelectionToolbarState();
+                          scheduleOverflowCheck(pIdx);
+                        }}
                         onInput={(e) => {
                           const target = e.currentTarget;
                           handlePageHtmlInput(pIdx, target.innerHTML);
                           syncSelectionToolbarState();
+                          scheduleOverflowCheck(pIdx);
+                        }}
+                        onPaste={() => {
+                          setTimeout(() => {
+                            const ed = editableRefs.current[pIdx];
+                            if (ed) {
+                              handlePageHtmlInput(pIdx, ed.innerHTML);
+                              scheduleOverflowCheck(pIdx);
+                            }
+                          }, 20);
+                        }}
+                        onKeyDown={(e) => {
+                          const ed = e.currentTarget;
+                          if (e.key === "Backspace" && pIdx > 0 && isEffectivelyEmptyPageHtml(ed.innerHTML)) {
+                            const nonEmptyBlocks = ed.querySelectorAll("p, div, h1, h2, h3, h4, li").length;
+                            if (nonEmptyBlocks <= 1 || isCaretAtStartOfEditable(ed)) {
+                              e.preventDefault();
+                              handleRemovePage(pIdx, true);
+                              return;
+                            }
+                          }
+                          if (e.key === "ArrowUp" && pIdx > 0 && isCaretAtStartOfEditable(ed)) {
+                            const prevEl = editableRefs.current[pIdx - 1];
+                            if (prevEl) {
+                              e.preventDefault();
+                              prevEl.focus();
+                              moveCaretToEndOfElement(prevEl);
+                              setActivePageIndex(pIdx - 1);
+                            }
+                          } else if (
+                            e.key === "ArrowDown" &&
+                            pIdx < pagesHtmlRef.current.length - 1 &&
+                            isCaretAtEndOfEditable(ed)
+                          ) {
+                            const nextEl = editableRefs.current[pIdx + 1];
+                            if (nextEl) {
+                              e.preventDefault();
+                              nextEl.focus();
+                              moveCaretToStartOfElement(nextEl);
+                              setActivePageIndex(pIdx + 1);
+                            }
+                          }
                         }}
                         onFocus={() => {
                           setActivePageIndex(pIdx);
@@ -1925,10 +2755,18 @@ export function GoogleDocsDocumentEditor({
                         }}
                         onKeyUp={syncSelectionToolbarState}
                         onMouseUp={syncSelectionToolbarState}
-                        className="doc-editable-sheet w-full flex-1 min-h-[300px] outline-none select-text cursor-text"
-                        style={{
-                          minHeight: sigs.hasAny ? "580px" : "750px",
-                        }}
+                        className="doc-editable-sheet w-full shrink-0 min-h-[28px] outline-none select-text cursor-text"
+                      />
+
+                      {/* Linha visual sutil de limite inferior da área útil da folha */}
+                      <div
+                        className={`pointer-events-none select-none mt-auto w-full border-b border-dashed transition-colors ${
+                          isAtLimit
+                            ? "border-rose-400/80"
+                            : isNearLimit
+                            ? "border-amber-400/75"
+                            : "border-slate-200/70"
+                        }`}
                       />
                     </div>
                   </div>
