@@ -11,93 +11,93 @@ export interface TermClause {
 export const OFFICIAL_TERMS_CLAUSES: TermClause[] = [
   {
     number: 1,
-    title: "Sobre a Plataforma",
+    title: "Sobre o Portal de Gestão (Exclusivo para Gestores)",
     paragraphs: [
-      "1.1. Este Termo de Uso estabelece as regras para a utilização do Programa Certo, um ambiente online voltado ao aprendizado e prática de programação e tecnologia.",
-      "1.2. A plataforma disponibiliza trilhas de aprendizagem, lições práticas, questionários de fixação, projetos e acompanhamento do seu progresso de estudo.",
-      "1.3. Ao criar uma conta e acessar a plataforma, você concorda com todas as regras aqui descritas.",
+      "1.1. Este Termo de Uso estabelece as regras para a utilização do Gestão Cursos Programa Certo, o painel administrativo exclusivo destinado a gestores, coordenadores e administradores autorizados.",
+      "1.2. Este ambiente é separado do portal de acesso dos alunos e concentra as ferramentas para administração de trilhas, cursos, aulas, projetos, usuários, atendimentos, documentos oficiais, ocorrências, notificações, dispositivos e assinaturas.",
+      "1.3. Ao criar uma conta administrativa ou acessar este painel, o gestor concorda integralmente com todas as responsabilidades aqui descritas.",
     ],
   },
   {
     number: 2,
-    title: "Cadastro e Conta de Acesso",
+    title: "Cadastro, Credenciais e Acesso Administrativo",
     paragraphs: [
-      "2.1. Para estudar e salvar seu progresso, é necessário criar uma conta informando seu nome, um e-mail válido e uma senha de acesso.",
-      "2.2. Cada conta é de uso pessoal. É proibido compartilhar ou ceder seu acesso para terceiros.",
-      "2.3. Você é responsável por manter sua senha em segredo e pelas ações realizadas com a sua conta.",
+      "2.1. O acesso ao portal é restrito a gestores autorizados, mediante cadastro com nome completo, e-mail válido, matrícula administrativa e senha pessoal.",
+      "2.2. Cada conta de gestão é estritamente individual e intransferível. É proibido compartilhar login, senha ou sessão aberta com estudantes ou terceiros não autorizados.",
+      "2.3. Novos aparelhos ou navegadores utilizados pelo gestor podem passar por aprovação de segurança na aba Dispositivos antes de liberar o acesso completo ao painel.",
     ],
   },
   {
     number: 3,
-    title: "Acesso Gratuito",
+    title: "Gestão das Assinaturas Mensais dos Estudantes (R$ 20,00/mês)",
     paragraphs: [
-      "3.1. O Programa Certo é uma plataforma 100% gratuita. Todo o conteúdo de lições, trilhas e exercícios é disponibilizado sem qualquer cobrança, taxa ou assinatura.",
-      "3.2. Não solicitamos dados de pagamento ou cartão de crédito em nenhum momento.",
+      "3.1. A plataforma de cursos destinada aos estudantes opera com cobrança de assinatura mensal no valor de R$ 20,00 (vinte reais) por mês dos estudantes cadastrados que contratam o plano completo de acesso aos cursos e recursos.",
+      "3.2. Pela aba Assinaturas deste portal, o gestor acompanha planos ativos (R$ 20,00/mês), renovações mensais, pagamentos realizados, pendências e cancelamentos sincronizados com o processador de pagamentos (Stripe).",
+      "3.3. O gestor compromete-se a utilizar os dados financeiros exclusivamente para conferência administrativa, suporte ao estudante e regularização de matrícula, sendo vedada qualquer cobrança paralela não autorizada.",
     ],
   },
   {
     number: 4,
-    title: "Proteção do Conteúdo das Aulas",
+    title: "Administração de Usuários, Bloqueios e Ocorrências",
     paragraphs: [
-      "4.1. Todos os textos explicativos das lições, roteiros teóricos, perguntas dos questionários, logotipos e o visual da plataforma foram criados exclusivamente para o Programa Certo.",
-      "4.2. É proibido copiar, redistribuir, republicar ou vender os textos das aulas e questionários em outros sites, redes sociais, apostilas ou grupos de mensagens.",
-      "4.3. É vedado assumir autoria sobre o material didático desenvolvido pela plataforma.",
+      "4.1. O gestor autorizado pode gerenciar contas de estudantes e colaboradores, liberar ou bloquear acessos mediante motivo registrado e acompanhar ocorrências disciplinares ou operacionais.",
+      "4.2. Toda suspensão, desbloqueio, registro de ocorrência ou envio de notificação deve seguir critérios objetivos, transparência e respeito institucional, mantendo registro auditável no sistema.",
     ],
   },
   {
     number: 5,
-    title: "Prática com Códigos e Comandos",
+    title: "Gestão de Cursos, Trilhas, Aulas e Projetos",
     paragraphs: [
-      "5.1. Os exemplos de código-fonte, comandos de terminal e exercícios disponibilizados nas lições podem ser livremente copiados e executados no seu computador ou editor de código para fins de aprendizado e treino.",
-      "5.2. O objetivo dos códigos fornecidos é desenvolver a sua capacidade prática de programação.",
+      "5.1. O gestor pode cadastrar, editar e organizar trilhas de estudo, cursos, aulas, partes explicativas, testes de fixação e avaliar projetos enviados pelos estudantes.",
+      "5.2. Todo material didático publicado ou editado no painel é de uso exclusivo do Programa Certo, devendo preservar qualidade técnica, clareza e proteção contra reprodução externa não autorizada.",
     ],
   },
   {
     number: 6,
-    title: "O que é Proibido",
+    title: "Documentos Oficiais e Central de Atendimento",
     paragraphs: [
-      "6.1. Ao utilizar a plataforma, o usuário concorda em não realizar as seguintes práticas:",
-    ],
-    subitems: [
-      {
-        letter: "a",
-        text: "Copiar ou extrair os textos das lições e testes para publicação externa;",
-      },
-      {
-        letter: "b",
-        text: "Usar programas automatizados, robôs ou scripts de varredura para capturar o conteúdo da plataforma;",
-      },
-      {
-        letter: "c",
-        text: "Tentar burlar travas de proteção ou trapaças para marcar aulas como concluídas sem estudar;",
-      },
-      {
-        letter: "d",
-        text: "Tentar invadir sistemas, praticar engenharia reversa ou enviar códigos maliciosos.",
-      },
+      "6.1. O módulo de Documentos permite redigir, organizar em pastas, incluir assinaturas institucionais e emitir documentos oficiais em PDF. O gestor é responsável pela exatidão das informações inseridas.",
+      "6.2. Os chamados abertos pelos estudantes na Central de Atendimento devem ser respondidos com clareza, cordialidade e dentro das diretrizes da instituição.",
     ],
   },
   {
     number: 7,
-    title: "Envio de Projetos",
+    title: "Condutas Proibidas ao Gestor",
     paragraphs: [
-      "7.1. Ao enviar projetos e links para avaliação, o aluno declara que a atividade foi desenvolvida por ele com base no conteúdo estudado.",
-      "7.2. É proibido o envio de links com vírus, conteúdos maliciosos, ofensivos ou propagandas indevidas.",
+      "7.1. Ao utilizar este portal de gestão, é expressamente proibido ao gestor:",
+    ],
+    subitems: [
+      {
+        letter: "a",
+        text: "Exportar, vazar, copiar ou comercializar listas de estudantes, e-mails, dados pessoais ou informações de cobrança (R$ 20,00/mês) para fora da plataforma;",
+      },
+      {
+        letter: "b",
+        text: "Alterar registros de pagamento, assinaturas mensais, aprovações ou documentos oficiais de forma fraudulenta;",
+      },
+      {
+        letter: "c",
+        text: "Ceder ou emprestar suas credenciais de gestor para alunos ou pessoas sem autorização administrativa;",
+      },
+      {
+        letter: "d",
+        text: "Tentar burlar controles de segurança de dispositivos, praticar engenharia reversa ou enviar comandos maliciosos ao sistema.",
+      },
     ],
   },
   {
     number: 8,
-    title: "Suspensão ou Bloqueio de Acesso",
+    title: "Suspensão ou Revogação do Acesso Administrativo",
     paragraphs: [
-      "8.1. O descumprimento destas regras, como a cópia indevida de aulas, fraudes ou tentativas de invasão, causará o bloqueio temporário ou definitivo da conta.",
-      "8.2. Em caso de bloqueio, o usuário poderá solicitar esclarecimentos ou recurso na Central de Atendimento.",
+      "8.1. O descumprimento destas normas, o uso indevido de privilégios administrativos ou o vazamento de dados implicará a revogação imediata do acesso de gestão e o bloqueio da conta.",
+      "8.2. Caso ocorra bloqueio de acesso, o gestor poderá solicitar revisão diretamente junto à coordenação geral ou pela Central de Atendimento.",
     ],
   },
   {
     number: 9,
-    title: "Central de Atendimento",
+    title: "Suporte e Dúvidas Operacionais",
     paragraphs: [
-      "9.1. Em caso de dúvidas sobre o funcionamento da plataforma ou sobre este termo, o usuário pode enviar uma mensagem diretamente pela Central de Atendimento da plataforma.",
+      "9.1. Em caso de dúvidas sobre as responsabilidades do gestor, gestão das assinaturas de R$ 20,00/mês ou regras deste termo, utilize a Central de Atendimento ou contate a administração principal do Programa Certo.",
     ],
   },
 ];
@@ -105,97 +105,97 @@ export const OFFICIAL_TERMS_CLAUSES: TermClause[] = [
 export const OFFICIAL_PRIVACY_CLAUSES: TermClause[] = [
   {
     number: 1,
-    title: "Compromisso e Transparência",
+    title: "Compromisso e Dever de Sigilo do Gestor",
     paragraphs: [
-      "1.1. Este documento explica de forma clara como o Programa Certo cuida das informações da sua conta e do seu progresso de estudos.",
-      "1.2. Nosso compromisso é coletar somente o que for indispensável para você estudar com tranquilidade e manter seu acesso protegido.",
+      "1.1. Este Termo de Privacidade explica como o Gestão Cursos Programa Certo trata os dados dos gestores e define as regras de confidencialidade que o gestor deve respeitar ao acessar informações dos estudantes cadastrados.",
+      "1.2. Por se tratar de um portal exclusivo para gestores — separado do acesso de alunos —, cada gestor assume responsabilidade pelo tratamento ético, seguro e restrito dos dados pessoais e financeiros visualizados na plataforma, em conformidade com a LGPD.",
     ],
   },
   {
     number: 2,
-    title: "Quais Dados São Coletados",
+    title: "Quais Dados do Gestor São Coletados",
     paragraphs: [
-      "2.1. Guardamos apenas informações necessárias para a sua experiência de aprendizado:",
+      "2.1. Armazenamos apenas as informações indispensáveis para autenticar e proteger a atuação administrativa:",
     ],
     subitems: [
       {
         letter: "a",
-        text: "Nome e E-mail: Utilizados para identificar seu perfil e permitir a recuperação de acesso;",
+        text: "Identificação Administrativa: Nome, e-mail, matrícula e papel de acesso (gestor ou administrador);",
       },
       {
         letter: "b",
-        text: "Senha de Acesso: A sua senha não fica salva em texto limpo. Ela passa por processo de criptografia e embaralhamento de caracteres antes de ser enviada ao banco de dados, impedindo que qualquer pessoa que veja as tabelas descubra a sua senha;",
+        text: "Senha Criptografada: A senha do gestor não fica salva em texto legível. Ela passa por proteção e embaralhamento de caracteres antes de ser enviada ao banco de dados, impedindo a leitura direta na base;",
       },
       {
         letter: "c",
-        text: "Progresso de Estudo: Registro das aulas concluídas, testes respondidos e links de projetos enviados, para você continuar seus estudos de onde parou;",
+        text: "Dispositivos Autorizados: Registro de IP, modelo do aparelho, navegador, status de aprovação e último acesso para garantir que apenas aparelhos confiáveis acessem o painel de gestão;",
       },
       {
         letter: "d",
-        text: "Mensagens de Suporte: Mensagens e protocolos abertos por você na Central de Atendimento para que possamos prestar auxílio.",
+        text: "Registros Operacionais: Documentos emitidos, respostas na Central de Atendimento, notificações enviadas e histórico de moderação.",
       },
     ],
   },
   {
     number: 3,
-    title: "O que NÃO Coletamos",
+    title: "Dados dos Estudantes e Cobrança Mensal (R$ 20,00/mês)",
     paragraphs: [
-      "3.1. Não coletamos dados bancários, números de cartão de crédito ou informações financeiras, visto que a plataforma é totalmente gratuita.",
-      "3.2. Não coletamos dados pessoais sensíveis, como biometria, informações médicas ou convicções políticas e religiosas.",
-      "3.3. Não rastreamos sua navegação externa nem vendemos seus hábitos para empresas de publicidade.",
+      "3.1. Para administrar a plataforma educacional, o gestor acessa dados cadastrais dos estudantes (nome, e-mail, matrícula, progresso de estudos, chamados e ocorrências) e o acompanhamento das assinaturas mensais no valor de R$ 20,00/mês cobradas dos estudantes cadastrados.",
+      "3.2. Os pagamentos recorrentes de R$ 20,00/mês são processados diretamente pelo gateway de pagamento integrado (Stripe). Este portal de gestão não armazena números completos de cartão de crédito ou códigos de segurança (CVV), exibindo apenas status da assinatura, valores pagos, datas de vencimento/renovação e referências de comprovante.",
+      "3.3. Não coletamos dados pessoais sensíveis alheios à gestão educacional (como biometria, histórico médico ou convicções políticas e religiosas) e não rastreamos navegação externa.",
     ],
   },
   {
     number: 4,
-    title: "Para que Usamos Seus Dados",
+    title: "Finalidade do Uso das Informações",
     paragraphs: [
-      "4.1. As informações que você fornece são utilizadas unicamente para:",
+      "4.1. As informações tratadas no painel de gestão destinam-se exclusivamente a:",
     ],
     subitems: [
       {
         letter: "a",
-        text: "Manter o seu login ativo e seguro nos seus aparelhos;",
+        text: "Manter a autenticação segura do gestor e controlar dispositivos autorizados;",
       },
       {
         letter: "b",
-        text: "Salvar o seu histórico de aulas assistidas e projetos concluídos;",
+        text: "Gerenciar cursos, matrículas, progresso dos estudantes, projetos e emissão de documentos oficiais;",
       },
       {
         letter: "c",
-        text: "Enviar códigos de recuperação caso você esqueça a sua senha;",
+        text: "Acompanhar cobranças, renovações, inadimplências e cancelamentos da mensalidade de R$ 20,00/mês dos estudantes cadastrados;",
       },
       {
         letter: "d",
-        text: "Responder suas dúvidas ou solicitações enviadas na Central de Atendimento.",
+        text: "Responder chamados da Central de Atendimento e enviar comunicados importantes.",
       },
     ],
   },
   {
     number: 5,
-    title: "Não Venda de Dados",
+    title: "Sigilo Absoluto e Proibição de Venda ou Repasse",
     paragraphs: [
-      "5.1. O Programa Certo não vende, não aluga e não repassa seus dados pessoais para terceiros ou empresas de marketing.",
-      "5.2. As informações ficam armazenadas de forma segura e restrita unicamente à infraestrutura necessária para o funcionamento do site.",
+      "5.1. O Programa Certo não vende, não aluga e não compartilha dados pessoais de gestores ou estudantes com empresas de marketing ou terceiros alheios à operação da plataforma.",
+      "5.2. É expressamente proibido ao gestor baixar, repassar ou utilizar fora do ambiente institucional os dados cadastrais ou informações das assinaturas de R$ 20,00/mês dos estudantes.",
     ],
   },
   {
     number: 6,
-    title: "Segurança do Acesso",
+    title: "Segurança do Acesso e Criptografia",
     paragraphs: [
-      "6.1. Adotamos medidas de proteção na comunicação do sistema com o seu navegador, incluindo conexão segura com certificado digital.",
-      "6.2. As senhas dos usuários recebem proteção criptografada e embaralhamento com cifras de substituição, garantindo que mesmo os registros internos do sistema não contenham senhas em texto puro legível.",
+      "6.1. Toda comunicação entre o navegador do gestor e o sistema ocorre por conexão segura com certificado digital (HTTPS).",
+      "6.2. As senhas recebem embaralhamento por cifra de substituição antes do envio e armazenamento, somado ao controle de aprovação de dispositivos para evitar acessos indevidos ao painel administrativo.",
     ],
   },
   {
     number: 7,
-    title: "Seus Direitos",
+    title: "Direitos do Gestor Sobre Sua Conta",
     paragraphs: [
-      "7.1. Você tem total liberdade sobre as informações da sua conta:",
+      "7.1. O gestor possui controle sobre os dados do próprio perfil administrativo:",
     ],
     subitems: [
       {
         letter: "a",
-        text: "Visualizar seus dados e histórico de aprendizado a qualquer momento;",
+        text: "Consultar suas informações cadastrais e os dispositivos vinculados à sua conta;",
       },
       {
         letter: "b",
@@ -203,119 +203,119 @@ export const OFFICIAL_PRIVACY_CLAUSES: TermClause[] = [
       },
       {
         letter: "c",
-        text: "Solicitar a exclusão permanente e definitiva de sua conta quando desejar.",
+        text: "Solicitar a exclusão definitiva de sua conta de gestão quando encerrar suas atividades.",
       },
     ],
   },
   {
     number: 8,
-    title: "Exclusão Definitiva da Conta",
+    title: "Exclusão da Conta de Gestão",
     paragraphs: [
-      "8.1. Se decidir não utilizar mais o Programa Certo, você pode apagar sua conta permanentemente acessando a aba 'Meu Perfil' e clicando na opção de excluir conta.",
-      "8.2. Para a sua segurança, a exclusão exige a digitação de um código de verificação enviado ao seu e-mail. Após confirmado, todos os seus dados e histórico são removidos permanentemente.",
+      "8.1. Caso não atue mais como gestor, você pode solicitar a exclusão da sua conta na aba 'Meu Perfil' mediante confirmação de código enviado ao seu e-mail.",
+      "8.2. Após a confirmação, suas credenciais e dados pessoais de acesso são removidos permanentemente, preservando-se apenas documentos oficiais e registros históricos exigidos por auditoria administrativa ou obrigação legal.",
     ],
   },
   {
     number: 9,
-    title: "Contato e Dúvidas",
+    title: "Contato e Dúvidas Sobre Privacidade",
     paragraphs: [
-      "9.1. Se tiver qualquer dúvida sobre o uso de suas informações ou quiser conversar sobre a proteção de seus dados, utilize a Central de Atendimento da própria plataforma.",
+      "9.1. Para esclarecimentos sobre proteção de dados, sigilo no tratamento de informações dos estudantes ou regras de cobrança de R$ 20,00/mês, utilize a Central de Atendimento do próprio portal.",
     ],
   },
 ];
 
-export const TERMS_PLAIN_TEXT_FOR_CLIPBOARD = `TERMO DE USO - PROGRAMA CERTO
-Plataforma Educacional Programa Certo
+export const TERMS_PLAIN_TEXT_FOR_CLIPBOARD = `TERMO DE USO PARA GESTORES - GESTÃO CURSOS PROGRAMA CERTO
+Portal Administrativo Exclusivo para Gestores
 Última Atualização: 2026
 
-1. SOBRE A PLATAFORMA
-1.1. Este Termo de Uso estabelece as regras para a utilização do Programa Certo, um ambiente online voltado ao aprendizado e prática de programação e tecnologia.
-1.2. A plataforma disponibiliza trilhas de aprendizagem, lições práticas, questionários de fixação, projetos e acompanhamento do seu progresso de estudo.
-1.3. Ao criar uma conta e acessar a plataforma, você concorda com todas as regras aqui descritas.
+1. SOBRE O PORTAL DE GESTÃO (EXCLUSIVO PARA GESTORES)
+1.1. Este Termo de Uso estabelece as regras para a utilização do Gestão Cursos Programa Certo, o painel administrativo exclusivo destinado a gestores, coordenadores e administradores autorizados.
+1.2. Este ambiente é separado do portal de acesso dos alunos e concentra as ferramentas para administração de trilhas, cursos, aulas, projetos, usuários, atendimentos, documentos oficiais, ocorrências, notificações, dispositivos e assinaturas.
+1.3. Ao criar uma conta administrativa ou acessar este painel, o gestor concorda integralmente com todas as responsabilidades aqui descritas.
 
-2. CADASTRO E CONTA DE ACESSO
-2.1. Para estudar e salvar seu progresso, é necessário criar uma conta informando seu nome, um e-mail válido e uma senha de acesso.
-2.2. Cada conta é de uso pessoal. É proibido compartilhar ou ceder seu acesso para terceiros.
-2.3. Você é responsável por manter sua senha em segredo e pelas ações realizadas com a sua conta.
+2. CADASTRO, CREDENCIAIS E ACESSO ADMINISTRATIVO
+2.1. O acesso ao portal é restrito a gestores autorizados, mediante cadastro com nome completo, e-mail válido, matrícula administrativa e senha pessoal.
+2.2. Cada conta de gestão é estritamente individual e intransferível. É proibido compartilhar login, senha ou sessão aberta com estudantes ou terceiros não autorizados.
+2.3. Novos aparelhos ou navegadores utilizados pelo gestor podem passar por aprovação de segurança na aba Dispositivos antes de liberar o acesso completo ao painel.
 
-3. ACESSO GRATUITO
-3.1. O Programa Certo é uma plataforma 100% gratuita. Todo o conteúdo de lições, trilhas e exercícios é disponibilizado sem qualquer cobrança, taxa ou assinatura.
-3.2. Não solicitamos dados de pagamento ou cartão de crédito em nenhum momento.
+3. GESTÃO DAS ASSINATURAS MENSAIS DOS ESTUDANTES (R$ 20,00/MÊS)
+3.1. A plataforma de cursos destinada aos estudantes opera com cobrança de assinatura mensal no valor de R$ 20,00 (vinte reais) por mês dos estudantes cadastrados que contratam o plano completo de acesso aos cursos e recursos.
+3.2. Pela aba Assinaturas deste portal, o gestor acompanha planos ativos (R$ 20,00/mês), renovações mensais, pagamentos realizados, pendências e cancelamentos sincronizados com o processador de pagamentos (Stripe).
+3.3. O gestor compromete-se a utilizar os dados financeiros exclusivamente para conferência administrativa, suporte ao estudante e regularização de matrícula, sendo vedada qualquer cobrança paralela não autorizada.
 
-4. PROTEÇÃO DO CONTEÚDO DAS AULAS
-4.1. Todos os textos explicativos das lições, roteiros teóricos, perguntas dos questionários, logotipos e o visual da plataforma foram criados exclusivamente para o Programa Certo.
-4.2. É proibido copiar, redistribuir, republicar ou vender os textos das aulas e questionários em outros sites, redes sociais, apostilas ou grupos de mensagens.
-4.3. É vedado assumir autoria sobre o material didático desenvolvido pela plataforma.
+4. ADMINISTRAÇÃO DE USUÁRIOS, BLOQUEIOS E OCORRÊNCIAS
+4.1. O gestor autorizado pode gerenciar contas de estudantes e colaboradores, liberar ou bloquear acessos mediante motivo registrado e acompanhar ocorrências disciplinares ou operacionais.
+4.2. Toda suspensão, desbloqueio, registro de ocorrência ou envio de notificação deve seguir critérios objetivos, transparência e respeito institucional, mantendo registro auditável no sistema.
 
-5. PRÁTICA COM CÓDIGOS E COMANDOS
-5.1. Os exemplos de código-fonte, comandos de terminal e exercícios disponibilizados nas lições podem ser livremente copiados e executados no seu computador ou editor de código para fins de aprendizado e treino.
-5.2. O objetivo dos códigos fornecidos é desenvolver a sua capacidade prática de programação.
+5. GESTÃO DE CURSOS, TRILHAS, AULAS E PROJETOS
+5.1. O gestor pode cadastrar, editar e organizar trilhas de estudo, cursos, aulas, partes explicativas, testes de fixação e avaliar projetos enviados pelos estudantes.
+5.2. Todo material didático publicado ou editado no painel é de uso exclusivo do Programa Certo, devendo preservar qualidade técnica, clareza e proteção contra reprodução externa não autorizada.
 
-6. O QUE É PROIBIDO
-6.1. Ao utilizar a plataforma, o usuário concorda em não realizar as seguintes práticas:
-a) Copiar ou extrair os textos das lições e testes para publicação externa;
-b) Usar programas automatizados, robôs ou scripts de varredura para capturar o conteúdo da plataforma;
-c) Tentar burlar travas de proteção ou trapaças para marcar aulas como concluídas sem estudar;
-d) Tentar invadir sistemas, praticar engenharia reversa ou enviar códigos maliciosos.
+6. DOCUMENTOS OFICIAIS E CENTRAL DE ATENDIMENTO
+6.1. O módulo de Documentos permite redigir, organizar em pastas, incluir assinaturas institucionais e emitir documentos oficiais em PDF. O gestor é responsável pela exatidão das informações inseridas.
+6.2. Os chamados abertos pelos estudantes na Central de Atendimento devem ser respondidos com clareza, cordialidade e dentro das diretrizes da instituição.
 
-7. ENVIO DE PROJETOS
-7.1. Ao enviar projetos e links para avaliação, o aluno declara que a atividade foi desenvolvida por ele com base no conteúdo estudado.
-7.2. É proibido o envio de links com vírus, conteúdos maliciosos, ofensivos ou propagandas indevidas.
+7. CONDUTAS PROIBIDAS AO GESTOR
+7.1. Ao utilizar este portal de gestão, é expressamente proibido ao gestor:
+a) Exportar, vazar, copiar ou comercializar listas de estudantes, e-mails, dados pessoais ou informações de cobrança (R$ 20,00/mês) para fora da plataforma;
+b) Alterar registros de pagamento, assinaturas mensais, aprovações ou documentos oficiais de forma fraudulenta;
+c) Ceder ou emprestar suas credenciais de gestor para alunos ou pessoas sem autorização administrativa;
+d) Tentar burlar controles de segurança de dispositivos, praticar engenharia reversa ou enviar comandos maliciosos ao sistema.
 
-8. SUSPENSÃO OU BLOQUEIO DE ACESSO
-8.1. O descumprimento destas regras, como a cópia indevida de aulas, fraudes ou tentativas de invasão, causará o bloqueio temporário ou definitivo da conta.
-8.2. Em caso de bloqueio, o usuário poderá solicitar esclarecimentos ou recurso na Central de Atendimento.
+8. SUSPENSÃO OU REVOGAÇÃO DO ACESSO ADMINISTRATIVO
+8.1. O descumprimento destas normas, o uso indevido de privilégios administrativos ou o vazamento de dados implicará a revogação imediata do acesso de gestão e o bloqueio da conta.
+8.2. Caso ocorra bloqueio de acesso, o gestor poderá solicitar revisão diretamente junto à coordenação geral ou pela Central de Atendimento.
 
-9. CENTRAL DE ATENDIMENTO
-9.1. Em caso de dúvidas sobre o funcionamento da plataforma ou sobre este termo, o usuário pode enviar uma mensagem diretamente pela Central de Atendimento da plataforma.`;
+9. SUPORTE E DÚVIDAS OPERACIONAIS
+9.1. Em caso de dúvidas sobre as responsabilidades do gestor, gestão das assinaturas de R$ 20,00/mês ou regras deste termo, utilize a Central de Atendimento ou contate a administração principal do Programa Certo.`;
 
-export const PRIVACY_PLAIN_TEXT_FOR_CLIPBOARD = `TERMO DE PRIVACIDADE E PROTEÇÃO DE DADOS
-Plataforma Educacional Programa Certo
+export const PRIVACY_PLAIN_TEXT_FOR_CLIPBOARD = `TERMO DE PRIVACIDADE PARA GESTORES - GESTÃO CURSOS PROGRAMA CERTO
+Portal Administrativo Exclusivo para Gestores
 Última Atualização: 2026
 
-1. COMPROMISSO E TRANSPARÊNCIA
-1.1. Este documento explica de forma clara como o Programa Certo cuida das informações da sua conta e do seu progresso de estudos.
-1.2. Nosso compromisso é coletar somente o que for indispensável para você estudar com tranquilidade e manter seu acesso protegido.
+1. COMPROMISSO E DEVER DE SIGILO DO GESTOR
+1.1. Este Termo de Privacidade explica como o Gestão Cursos Programa Certo trata os dados dos gestores e define as regras de confidencialidade que o gestor deve respeitar ao acessar informações dos estudantes cadastrados.
+1.2. Por se tratar de um portal exclusivo para gestores — separado do acesso de alunos —, cada gestor assume responsabilidade pelo tratamento ético, seguro e restrito dos dados pessoais e financeiros visualizados na plataforma, em conformidade com a LGPD.
 
-2. QUAIS DADOS SÃO COLETADOS
-2.1. Guardamos apenas informações necessárias para a sua experiência de aprendizado:
-a) Nome e E-mail: Utilizados para identificar seu perfil e permitir a recuperação de acesso;
-b) Senha de Acesso: A sua senha não fica salva em texto limpo. Ela passa por processo de criptografia e embaralhamento de caracteres antes de ser enviada ao banco de dados, impedindo que qualquer pessoa que veja as tabelas descubra a sua senha;
-c) Progresso de Estudo: Registro das aulas concluídas, testes respondidos e links de projetos enviados, para você continuar seus estudos de onde parou;
-d) Mensagens de Suporte: Mensagens e protocolos abertos por você na Central de Atendimento para que possamos prestar auxílio.
+2. QUAIS DADOS DO GESTOR SÃO COLETADOS
+2.1. Armazenamos apenas as informações indispensáveis para autenticar e proteger a atuação administrativa:
+a) Identificação Administrativa: Nome, e-mail, matrícula e papel de acesso (gestor ou administrador);
+b) Senha Criptografada: A senha do gestor não fica salva em texto legível. Ela passa por proteção e embaralhamento de caracteres antes de ser enviada ao banco de dados, impedindo a leitura direta na base;
+c) Dispositivos Autorizados: Registro de IP, modelo do aparelho, navegador, status de aprovação e último acesso para garantir que apenas aparelhos confiáveis acessem o painel de gestão;
+d) Registros Operacionais: Documentos emitidos, respostas na Central de Atendimento, notificações enviadas e histórico de moderação.
 
-3. O QUE NÃO COLETAMOS
-3.1. Não coletamos dados bancários, números de cartão de crédito ou informações financeiras, visto que a plataforma é totalmente gratuita.
-3.2. Não coletamos dados pessoais sensíveis, como biometria, informações médicas ou convicções políticas e religiosas.
-3.3. Não rastreamos sua navegação externa nem vendemos seus hábitos para empresas de publicidade.
+3. DADOS DOS ESTUDANTES E COBRANÇA MENSAL (R$ 20,00/MÊS)
+3.1. Para administrar a plataforma educacional, o gestor acessa dados cadastrais dos estudantes (nome, e-mail, matrícula, progresso de estudos, chamados e ocorrências) e o acompanhamento das assinaturas mensais no valor de R$ 20,00/mês cobradas dos estudantes cadastrados.
+3.2. Os pagamentos recorrentes de R$ 20,00/mês são processados diretamente pelo gateway de pagamento integrado (Stripe). Este portal de gestão não armazena números completos de cartão de crédito ou códigos de segurança (CVV), exibindo apenas status da assinatura, valores pagos, datas de vencimento/renovação e referências de comprovante.
+3.3. Não coletamos dados pessoais sensíveis alheios à gestão educacional (como biometria, histórico médico ou convicções políticas e religiosas) e não rastreamos navegação externa.
 
-4. PARA QUE USAMOS SEUS DADOS
-4.1. As informações que você fornece são utilizadas unicamente para:
-a) Manter o seu login ativo e seguro nos seus aparelhos;
-b) Salvar o seu histórico de aulas assistidas e projetos concluídos;
-c) Enviar códigos de recuperação caso você esqueça a sua senha;
-d) Responder suas dúvidas ou solicitações enviadas na Central de Atendimento.
+4. FINALIDADE DO USO DAS INFORMAÇÕES
+4.1. As informações tratadas no painel de gestão destinam-se exclusivamente a:
+a) Manter a autenticação segura do gestor e controlar dispositivos autorizados;
+b) Gerenciar cursos, matrículas, progresso dos estudantes, projetos e emissão de documentos oficiais;
+c) Acompanhar cobranças, renovações, inadimplências e cancelamentos da mensalidade de R$ 20,00/mês dos estudantes cadastrados;
+d) Responder chamados da Central de Atendimento e enviar comunicados importantes.
 
-5. NÃO VENDA DE DADOS
-5.1. O Programa Certo não vende, não aluga e não repassa seus dados pessoais para terceiros ou empresas de marketing.
-5.2. As informações ficam armazenadas de forma segura e restrita unicamente à infraestrutura necessária para o funcionamento do site.
+5. SIGILO ABSOLUTO E PROIBIÇÃO DE VENDA OU REPASSE
+5.1. O Programa Certo não vende, não aluga e não compartilha dados pessoais de gestores ou estudantes com empresas de marketing ou terceiros alheios à operação da plataforma.
+5.2. É expressamente proibido ao gestor baixar, repassar ou utilizar fora do ambiente institucional os dados cadastrais ou informações das assinaturas de R$ 20,00/mês dos estudantes.
 
-6. SEGURANÇA DO ACESSO
-6.1. Adotamos medidas de proteção na comunicação do sistema com o seu navegador, incluindo conexão segura com certificado digital.
-6.2. As senhas dos usuários recebem proteção criptografada e embaralhamento com cifras de substituição, garantindo que mesmo os registros internos do sistema não contenham senhas em texto puro legível.
+6. SEGURANÇA DO ACESSO E CRIPTOGRAFIA
+6.1. Toda comunicação entre o navegador do gestor e o sistema ocorre por conexão segura com certificado digital (HTTPS).
+6.2. As senhas recebem embaralhamento por cifra de substituição antes do envio e armazenamento, somado ao controle de aprovação de dispositivos para evitar acessos indevidos ao painel administrativo.
 
-7. SEUS DIREITOS
-7.1. Você tem total liberdade sobre as informações da sua conta:
-a) Visualizar seus dados e histórico de aprendizado a qualquer momento;
+7. DIREITOS DO GESTOR SOBRE SUA CONTA
+7.1. O gestor possui controle sobre os dados do próprio perfil administrativo:
+a) Consultar suas informações cadastrais e os dispositivos vinculados à sua conta;
 b) Atualizar seu nome ou alterar sua senha na aba 'Meu Perfil';
-c) Solicitar a exclusão permanente e definitiva de sua conta quando desejar.
+c) Solicitar a exclusão definitiva de sua conta de gestão quando encerrar suas atividades.
 
-8. EXCLUSÃO DEFINITIVA DA CONTA
-8.1. Se decidir não utilizar mais o Programa Certo, você pode apagar sua conta permanentemente acessando a aba 'Meu Perfil' e clicando na opção de excluir conta.
-8.2. Para a sua segurança, a exclusão exige a digitação de um código de verificação enviado ao seu e-mail. Após confirmado, todos os seus dados e histórico são removidos permanentemente.
+8. EXCLUSÃO DA CONTA DE GESTÃO
+8.1. Caso não atue mais como gestor, você pode solicitar a exclusão da sua conta na aba 'Meu Perfil' mediante confirmação de código enviado ao seu e-mail.
+8.2. Após a confirmação, suas credenciais e dados pessoais de acesso são removidos permanentemente, preservando-se apenas documentos oficiais e registros históricos exigidos por auditoria administrativa ou obrigação legal.
 
-9. CONTATO E DÚVIDAS
-9.1. Se tiver qualquer dúvida sobre o uso de suas informações ou quiser conversar sobre a proteção de seus dados, utilize a Central de Atendimento da própria plataforma.`;
+9. CONTATO E DÚVIDAS SOBRE PRIVACIDADE
+9.1. Para esclarecimentos sobre proteção de dados, sigilo no tratamento de informações dos estudantes ou regras de cobrança de R$ 20,00/mês, utilize a Central de Atendimento do próprio portal.`;
 
 // Aliases para compatibilidade reversa
 export const OFFICIAL_LGPD_CLAUSES = OFFICIAL_PRIVACY_CLAUSES;

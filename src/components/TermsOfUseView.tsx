@@ -107,13 +107,13 @@ export const TermsOfUseView: React.FC<TermsOfUseViewProps> = ({
       </div>
 
       {/* Subtítulo Simples e Direto */}
-      <div className="flex items-center justify-between text-[11px] text-zinc-500 px-1">
+      <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500 px-1">
         <span>
           {activeDoc === "termos"
-            ? "Diretrizes de utilização da plataforma e conduta"
-            : "Proteção e transparência sobre o uso de dados pessoais"}
+            ? "Diretrizes administrativas e operacionais exclusivas para gestores"
+            : "Sigilo de dados dos estudantes e gestão de assinaturas (R$ 20,00/mês)"}
         </span>
-        <span className="font-medium text-zinc-400">Atualizado: 2026</span>
+        <span className="font-medium text-zinc-400 shrink-0">Atualizado: 2026</span>
       </div>
 
       {/* Lista de Cláusulas */}
@@ -156,7 +156,7 @@ export const TermsOfUseView: React.FC<TermsOfUseViewProps> = ({
       {isModal && (
         <div className="pt-4 border-t border-zinc-200 flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0">
           <p className="text-[11px] text-zinc-500 text-center sm:text-left">
-            Ao se cadastrar, você concorda com o Termo de Uso e com o Termo de Privacidade.
+            Ao criar seu acesso administrativo, você concorda com o Termo de Uso e com o Termo de Privacidade para Gestores.
           </p>
           <div className="flex items-center gap-2 w-full sm:w-auto">
             {onClose && (

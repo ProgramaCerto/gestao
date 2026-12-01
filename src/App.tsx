@@ -5865,7 +5865,7 @@ export default function App() {
                     Termo de Uso e Privacidade
                   </h3>
                   <p className="text-xs text-blue-100 font-medium">
-                    Plataforma Educacional Programa Certo
+                    Gestão Cursos Programa Certo • Exclusivo para Gestores
                   </p>
                 </div>
               </div>
@@ -11486,14 +11486,14 @@ export default function App() {
                       Documento Oficial
                     </span>
                     <span className="text-xs text-zinc-400 font-medium">
-                      Atualizado para todos os usuários
+                      Exclusivo para Gestores e Administradores
                     </span>
                   </div>
                   <h1 className="text-2xl sm:text-3xl font-black text-zinc-900 tracking-tight">
-                    Termo de Uso e Privacidade
+                    Termo de Uso e Privacidade para Gestores
                   </h1>
                   <p className="text-xs sm:text-sm text-zinc-500 mt-1">
-                    Diretrizes de utilização da plataforma e proteção de dados pessoais
+                    Diretrizes do painel administrativo, proteção de dados dos estudantes e acompanhamento das assinaturas de R$ 20,00/mês
                   </p>
                 </div>
                 <div className="flex items-center gap-3">
