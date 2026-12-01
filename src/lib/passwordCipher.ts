@@ -197,7 +197,11 @@ function descrambleSingleLayer(cipher: string): string {
 export function descramblePassword(cipher: string | null | undefined): string {
   if (!cipher || typeof cipher !== "string") return "";
 
-  let current = cipher;
+  let current = cipher.replace(/[\r\n]+$/g, "");
+  if (!isScrambledPassword(current) && isScrambledPassword(current.trim())) {
+    current = current.trim();
+  }
+
   for (let depth = 0; depth < 4; depth++) {
     if (!isScrambledPassword(current)) break;
     const decoded = descrambleSingleLayer(current);
@@ -224,8 +228,12 @@ export function passwordsMatch(
   if (storedPassword === scramblePassword(inputPassword)) return true;
   if (storedPassword === inputPassword) return true;
 
-  const trimmedStored = plainStored.trim();
-  const trimmedInput = plainInput.trim();
+  const nfcStored = plainStored.normalize("NFC");
+  const nfcInput = plainInput.normalize("NFC");
+  if (nfcStored === nfcInput) return true;
+
+  const trimmedStored = nfcStored.trim();
+  const trimmedInput = nfcInput.trim();
   if (trimmedStored.length > 0 && trimmedStored === trimmedInput) return true;
 
   return false;

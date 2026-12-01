@@ -2899,7 +2899,18 @@ export default function App() {
           .ilike("email", emailLower)
           .limit(10);
 
-        const matchingDbRows = Array.isArray(dbUserRows) ? dbUserRows : [];
+        let matchingDbRows = Array.isArray(dbUserRows) ? dbUserRows : [];
+        if (matchingDbRows.length === 0) {
+          const { data: allDbRows } = await supabaseGeral
+            .from("usuarios")
+            .select("*")
+            .limit(200);
+          if (Array.isArray(allDbRows)) {
+            matchingDbRows = allDbRows.filter(
+              (r: any) => String(r?.email || "").trim().toLowerCase() === emailLower
+            );
+          }
+        }
         const dbUserCheck =
           matchingDbRows.find(
             (r: any) =>
